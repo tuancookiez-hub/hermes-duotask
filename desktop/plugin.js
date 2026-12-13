@@ -639,6 +639,9 @@ const CSS = `
 .dt-goal b{color:var(--dt-text3);font-weight:500;margin-right:4px}
 .dt-link{background:none;border:0;padding:0;color:var(--dt-accent);cursor:pointer;font:inherit;display:inline-flex;align-items:center;gap:4px}
 .dt-link:hover{text-decoration:underline}
+.dt-openlink{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid var(--dt-line);
+ background:none;color:var(--dt-text);font:inherit;font-weight:500;cursor:pointer;transition:border-color .15s,background .15s}
+.dt-openlink:hover{background:var(--dt-hover);border-color:var(--dt-text3)}
 .dt-steps{margin-top:18px}
 .dt-earlier{display:flex;align-items:center;gap:6px;color:var(--dt-text3);background:none;border:0;padding:4px 0;cursor:pointer;font:inherit}
 .dt-earlier:hover{color:var(--dt-text)}
@@ -1421,7 +1424,7 @@ function Overview({ row }) {
           '·',
           jsx('span', { children: `Updated ${agoLong(row.task.updated_at)}` }),
           '·',
-          jsxs('button', { type: 'button', className: 'dt-link', onClick: () => $mode.set('chat'), children: [icon('comment'), 'Open chat'] }),
+          jsxs('button', { type: 'button', className: 'dt-openlink', title: 'Open this chat in Hermes', onClick: () => openChat(row.task.id), children: [icon('link-external'), 'Open chat'] }),
           row.task.cwd ? jsxs(Fragment, { children: ['·', jsx('span', { title: row.task.cwd, children: fileName(row.task.cwd) })] }) : null
         ]
       }),
