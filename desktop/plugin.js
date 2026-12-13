@@ -636,6 +636,13 @@ const CSS = `
 .dt-bar .dt-count{color:var(--dtp-text3);font-size:12px;margin:0 6px}
 .dt-bar-title{flex:1;min-width:0;display:flex;align-items:center;gap:8px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dt-detail{flex:1;overflow:auto;min-height:0}
+.dt-scrollwrap{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
+.dt-jump{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);z-index:5;display:inline-flex;align-items:center;gap:6px;
+ padding:6px 14px;border-radius:999px;border:1px solid var(--dtp-line);background:var(--portal-surface-floating,var(--ui-bg-elevated,var(--ui-bg-editor)));
+ color:var(--dtp-text);font:inherit;font-weight:500;cursor:pointer;box-shadow:0 6px 20px color-mix(in oklab,black 35%,transparent);
+ animation:dt-jumpin .2s cubic-bezier(.3,.8,.2,1)}
+.dt-jump:hover{border-color:var(--dtp-text3)}
+@keyframes dt-jumpin{from{opacity:0;transform:translate(-50%,6px)}to{opacity:1;transform:translateX(-50%)}}
 .dt-inner{max-width:760px;margin:0 auto;padding:26px 28px 20px}
 .dt-dh{font-size:21px;font-weight:600;line-height:1.3;margin:0 0 8px;font-family:var(--portal-font-display,inherit)}
 .dt-sum{color:var(--dtp-text2);line-height:1.55;margin:0 0 8px}
@@ -1096,9 +1103,6 @@ function Feed({ byId, data, split }) {
   const asks = (data?.proposals || []).filter((p) => p.needs_ok)
   const end = useRef(null)
   const [starting, setStarting] = useState(false)
-  useEffect(() => {
-    end.current?.scrollIntoView?.({ block: 'end' })
-  }, [items.length, busy, stream[today]])
 
   const body = feed.isLoading
     ? jsx('div', { className: 'dt-empty', children: jsx(Spin, {}) })
@@ -1180,7 +1184,7 @@ function Feed({ byId, data, split }) {
           split ? null : jsx(IconButton, { name: 'checklist', tip: 'Show tasks', onClick: () => $view.set('tasks') })
         ]
       }),
-      jsx('div', { className: 'dt-detail', children: body }),
+      jsx(Scroller, { stick: true, reset: 'feed', follow: `${items.length}:${busy}:${(stream[today] || '').length}`, children: body }),
       jsx(Composer, {
         placeholder: 'Message DuoTask',
         onSend: talk,
@@ -1492,9 +1496,6 @@ function ChatView({ row }) {
   const query = useQuery({ queryKey: [...KEY, 'task', row.task.id, row.task.revision], queryFn: () => fetchTask(row.task.id), refetchInterval: working ? 4000 : false, retry: 0 })
   const end = useRef(null)
   const steps = query.data?.steps || []
-  useEffect(() => {
-    end.current?.scrollIntoView?.({ block: 'end' })
-  }, [steps.length, stream])
   return jsxs('div', {
     className: 'dt-feed',
     children: [
@@ -1513,6 +1514,54 @@ function ChatView({ row }) {
 
 /** Duet-style switch: one small card tucked above the reply box. It previews the other view (the task's
  *  ring and a summary line, or a chat bubble) and names it on hover. */
+/** A scroll area that stays pinned to the newest content while you are at the bottom, and offers a
+ *  "Jump to latest" button whenever you are not (after scrolling up, or when the view lands at the top). */
+function Scroller({ children, stick, reset, follow }) {
+  const box = useRef(null)
+  const pinned = useRef(Boolean(stick))
+  const [away, setAway] = useState(false)
+  const toBottom = (smooth) => {
+    const el = box.current
+    if (!el) return
+    el.scrollTo?.({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' }) ?? (el.scrollTop = el.scrollHeight)
+    pinned.current = true
+    setAway(false)
+  }
+  const measure = () => {
+    const el = box.current
+    if (!el) return
+    const gap = el.scrollHeight - el.scrollTop - el.clientHeight
+    pinned.current = gap < 80
+    setAway(gap > 160)
+  }
+  useEffect(() => {
+    pinned.current = Boolean(stick)
+    if (stick) toBottom(false)
+    else measure()
+  }, [reset])
+  useEffect(() => {
+    if (pinned.current && stick) toBottom(false)
+    else measure()
+  }, [follow])
+  useEffect(() => {
+    const el = box.current
+    if (!el || typeof ResizeObserver !== 'function') return undefined
+    // Markdown, images and late data change the height after render: keep the bottom in view if pinned.
+    const watch = new ResizeObserver(() => (pinned.current && stick ? toBottom(false) : measure()))
+    Array.from(el.children).forEach((child) => watch.observe(child))
+    return () => watch.disconnect()
+  })
+  return jsxs('div', {
+    className: 'dt-scrollwrap',
+    children: [
+      jsx('div', { ref: box, className: 'dt-detail', onScroll: measure, children }, 'b'),
+      away
+        ? jsxs('button', { type: 'button', className: 'dt-jump', onClick: () => toBottom(true), children: [icon('arrow-down'), 'Jump to latest'] }, 'j')
+        : null
+    ]
+  })
+}
+
 function ModeToggle({ row, mode }) {
   const chat = mode === 'chat'
   return jsxs('button', {
@@ -1535,6 +1584,7 @@ function ModeToggle({ row, mode }) {
 
 function TaskPanel({ row, index, total, onStep, narrow }) {
   const mode = useValue($mode)
+  const streamed = useValue($stream)[row.task.id]
   return jsxs('div', {
     className: 'dt-col',
     style: { borderLeft: narrow ? 0 : '1px solid var(--dtp-line)' },
@@ -1551,7 +1601,12 @@ function TaskPanel({ row, index, total, onStep, narrow }) {
           jsx(IconButton, { name: row.status === 'done' ? 'issue-reopened' : 'check', tip: row.status === 'done' ? 'Reopen' : 'Mark as done', on: row.status === 'done', onClick: () => toggleDone(row.task) })
         ]
       }),
-      jsx('div', { className: 'dt-detail', children: mode === 'chat' ? jsx(ChatView, { row }) : jsx(Overview, { row }) }),
+      jsx(Scroller, {
+        stick: mode === 'chat',
+        reset: `${row.task.id}:${mode}`,
+        follow: `${row.task.revision}:${(streamed || '').length}`,
+        children: mode === 'chat' ? jsx(ChatView, { row }) : jsx(Overview, { row })
+      }),
       jsx(Composer, {
         placeholder: 'Reply to task',
         onSend: (text) => reply(row.task, text),
