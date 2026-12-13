@@ -586,12 +586,28 @@ const CSS = `
 .dt-spinring{animation:dt-spin 1.1s linear infinite;transform-origin:50% 50%}
 @keyframes dt-spin{to{transform:rotate(360deg)}}
 .dt-tick{position:relative;width:16px;height:16px;margin-top:1px;cursor:pointer;display:block}
-.dt-tick .dt-ring2{margin-top:1px}
-.dt-tickmark{position:absolute;inset:0;display:none;align-items:center;justify-content:center;border-radius:50%;
- background:var(--dt-ready);color:var(--ui-bg-editor,#000)}
-.dt-tick:hover .dt-tickmark{display:flex}
-.dt-tick:hover .dt-ring2{visibility:hidden}
+.dt-tick .dt-ring2{margin-top:0;transition:opacity .16s ease,transform .22s cubic-bezier(.3,.8,.2,1)}
+.dt-tickmark{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;border-radius:50%;
+ background:var(--dt-ready);color:var(--ui-bg-editor,#000);opacity:0;transform:scale(.4) rotate(-30deg);
+ transition:opacity .16s ease,transform .28s cubic-bezier(.34,1.56,.64,1)}
+.dt-tick:hover .dt-ring2{opacity:0;transform:scale(1.4)}
+.dt-tick:hover .dt-tickmark,.dt-tick.dt-pop .dt-tickmark{opacity:1;transform:none}
+.dt-tickpath{stroke-dasharray:12;stroke-dashoffset:12;transition:stroke-dashoffset .25s ease .08s}
+.dt-tick:hover .dt-tickpath,.dt-pop .dt-tickpath{stroke-dashoffset:0}
+.dt-tick.dt-isdone .dt-tickmark{background:var(--dt-sel);color:var(--dt-text)}
+.dt-tick.dt-isdone:hover .dt-tickmark .codicon{animation:dt-unspin .45s cubic-bezier(.3,.8,.2,1)}
 .dt-tick .dt-tickmark .codicon{font-size:12px}
+.dt-tick.dt-pop .dt-tickmark{animation:dt-pop .42s cubic-bezier(.34,1.56,.64,1)}
+.dt-tick.dt-pop:after{content:'';position:absolute;inset:-2px;border-radius:50%;border:2px solid var(--dt-ready);animation:dt-burst .42s ease-out forwards;pointer-events:none}
+.dt-row:has(.dt-pop){transition:opacity .3s ease .15s;opacity:.55}
+.dt-donepath{stroke-dasharray:12;animation:dt-draw .35s ease .1s backwards}
+.dt-donefill{transform-origin:8px 8px;animation:dt-fill .3s cubic-bezier(.34,1.56,.64,1)}
+@keyframes dt-pop{0%{transform:scale(1)}40%{transform:scale(1.35)}100%{transform:scale(1)}}
+@keyframes dt-burst{from{transform:scale(.8);opacity:.8}to{transform:scale(2.1);opacity:0}}
+@keyframes dt-draw{from{stroke-dashoffset:12}to{stroke-dashoffset:0}}
+@keyframes dt-fill{from{transform:scale(.3)}to{transform:scale(1)}}
+@keyframes dt-unspin{from{transform:rotate(0)}to{transform:rotate(-360deg)}}
+@media (prefers-reduced-motion:reduce){.dt-page *,.dt-page *:before,.dt-page *:after{animation:none !important;transition:none !important}}
 .dt-files{grid-column:2/4;display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
 .dt-file{display:flex;flex-direction:column;gap:3px;min-width:130px;max-width:200px;padding:10px 12px;border-radius:10px;
  border:1px solid var(--dt-line);background:var(--dt-card);cursor:pointer;text-align:left;color:var(--dt-text);font:inherit}
@@ -724,8 +740,8 @@ function Ring({ status, progress, size = 16 }) {
     jsx('svg', { className: 'dt-ring2' + (extra ? ' ' + extra : ''), width: size, height: size, viewBox: '0 0 16 16', role: 'img', 'aria-label': LABEL[status], children })
   if (status === 'done')
     return svg([
-      jsx('circle', { cx: 8, cy: 8, r: 7.25, fill: tone }, 'b'),
-      jsx('path', { d: 'M4.9 8.3l2.1 2.1 4.2-4.4', fill: 'none', stroke: 'var(--ui-bg-editor, currentColor)', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' }, 't')
+      jsx('circle', { className: 'dt-donefill', cx: 8, cy: 8, r: 7.25, fill: tone }, 'b'),
+      jsx('path', { className: 'dt-donepath', d: 'M4.9 8.3l2.1 2.1 4.2-4.4', fill: 'none', stroke: 'var(--ui-bg-editor, currentColor)', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' }, 't')
     ])
   if (status === 'waiting' || status === 'stopped' || status === 'snoozed')
     return svg(jsx('circle', { cx: 8, cy: 8, r, fill: 'none', stroke: tone, strokeWidth: 1.7, strokeDasharray: '0.01 3.27', strokeLinecap: 'round' }))
@@ -1113,8 +1129,19 @@ function Feed({ byId, data, split }) {
 
 /* ─── Tasks list ─────────────────────────────────────────────────────────── */
 
+const TICK = (done) =>
+  done
+    ? icon('discard')
+    : jsx('svg', {
+        width: 16,
+        height: 16,
+        viewBox: '0 0 16 16',
+        children: jsx('path', { className: 'dt-tickpath', d: 'M4.6 8.4l2.3 2.3 4.5-4.8', fill: 'none', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' })
+      })
+
 function Row({ row, selected }) {
   const planning = useValue($planning)[row.task.id]
+  const [pop, setPop] = useState(false)
   return jsxs('div', {
     role: 'button',
     tabIndex: 0,
@@ -1130,14 +1157,20 @@ function Row({ row, selected }) {
       row.status === 'working'
         ? jsx(Ring, { status: row.status })
         : jsx('span', {
-            className: 'dt-tick',
+            className: 'dt-tick' + (pop ? ' dt-pop' : '') + (row.status === 'done' ? ' dt-isdone' : ''),
             role: 'button',
             title: row.status === 'done' ? 'Reopen' : 'Mark as done',
             onClick: (event) => {
               event.stopPropagation()
-              toggleDone(row.task)
+              if (pop) return
+              setPop(true)
+              // Let the tick land before the row moves to Resolved.
+              setTimeout(() => {
+                setPop(false)
+                toggleDone(row.task)
+              }, 420)
             },
-            children: [jsx(Ring, { status: row.status, progress: row.progress }, 'r'), jsx('span', { className: 'dt-tickmark', children: icon(row.status === 'done' ? 'discard' : 'check') }, 'c')]
+            children: [jsx(Ring, { status: row.status, progress: row.progress }, 'r'), jsx('span', { className: 'dt-tickmark', children: TICK(row.status === 'done') }, 'c')]
           }),
       jsx('div', { className: 'dt-title', children: row.title }),
       jsx('div', { className: 'dt-age', children: planning ? jsx(Spin, {}) : ago(row.task.updated_at) }),
