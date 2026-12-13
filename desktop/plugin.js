@@ -542,6 +542,10 @@ const CSS = `
 .dt-icon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:7px;
  color:var(--dt-text2);background:none;border:0;cursor:pointer;flex:none}
 .dt-icon:hover{background:var(--dt-hover);color:var(--dt-text)}
+/* Pixel-art icons (redesign) sit on a 24-unit grid: only 12px and 18px keep their strokes on whole pixels. */
+.dt-page .codicon{font-size:12px;line-height:1}
+.dt-icon .codicon,.dt-navi .codicon,.dt-brand .codicon{font-size:18px}
+.dt-icon{width:32px;height:32px}
 .dt-icon[disabled]{opacity:.4;cursor:default}
 .dt-icon.dt-on{color:var(--dt-accent)}
 .dt-tabs{display:flex;gap:4px;padding:2px 12px 8px}
