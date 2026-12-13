@@ -1,5 +1,5 @@
 name: duotask
-version: "0.1.0"
+version: "0.2.0"
 description: "A Claude Duet-style Tasks page for Hermes Desktop. Every recent chat shows up as a task with a plain status (Working, Needs input, Ready for review, Stopped, Done) and a one-line note on where it stands. Pick one to see its summary, earlier steps and latest reply, reply to it in place, open the chat, or tick it off; add a task and Hermes starts on it. Disclosures: the backend reads state.db read-only and changes nothing in it; done and seen marks live in Desktop plugin storage on this machine. Optional AI titles and summaries run one llm.oneshot call per changed chat on your own model (turn off under the page's settings). Replying or adding a task sends a normal chat message only when you press Send. No network requests, no telemetry, no background processes."
 author: tuancookiez-hub
 license: MIT
