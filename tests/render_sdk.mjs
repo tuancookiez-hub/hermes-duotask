@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 // A small @hermes/plugin-sdk for render_check: real atoms, canned query data, plain components.
 import * as React from 'react'
 
@@ -54,7 +55,8 @@ const DEMO = {
 }
 
 export function useQuery({ queryKey }) {
-  return { data: (process.env.DT_DEMO ? DEMO : DATA)[queryKey[1]], isLoading: false, error: null }
+  const real = process.env.DT_DATA ? JSON.parse(readFileSync(process.env.DT_DATA, 'utf8')) : null
+  return { data: (real || (process.env.DT_DEMO ? DEMO : DATA))[queryKey[1]], isLoading: false, error: null }
 }
 export const queryClient = { invalidateQueries() {}, setQueriesData() {}, getQueryData: () => undefined }
 

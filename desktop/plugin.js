@@ -748,6 +748,24 @@ const CSS = `
 .dt-ask{border:1px solid var(--dtp-needs);border-radius:12px;padding:10px 14px;display:grid;gap:6px;background:var(--dtp-card)}
 .dt-ask small{color:var(--dtp-text3)}
 .dt-spark{color:var(--dtp-ink)}
+.dt-feed{gap:14px;padding-top:22px}
+.dt-feed .dt-bubble{margin-top:0}
+.dt-duo{align-self:flex-start;max-width:86%}
+.dt-clamp-s{max-height:132px}
+.dt-page .dt-bubble a{color:var(--dtp-text);text-decoration:underline;text-decoration-color:var(--dtp-line);text-underline-offset:3px}
+.dt-page .dt-bubble a:hover{text-decoration-color:currentColor}
+.dt-earlier{align-self:center;background:none;border:0;color:var(--dtp-text3);font:inherit;font-size:12px;cursor:pointer;padding:2px 6px}
+.dt-earlier:hover{color:var(--dtp-text2)}
+.dt-tline{display:flex;align-items:center;gap:8px;padding:2px 6px;color:var(--dtp-text2);font-size:13px}
+.dt-tline .dt-ring2{margin:0;flex:none}
+.dt-tverb{color:var(--dtp-text3)}
+.dt-tline .dt-link{color:var(--dtp-text);text-decoration:underline;text-decoration-color:var(--dtp-line);text-underline-offset:3px}
+.dt-tline .dt-link:hover{text-decoration-color:currentColor}
+.dt-new{display:flex;align-items:center;gap:10px;color:var(--dtp-ink);font-size:12px;margin:2px 0}
+.dt-new:before,.dt-new:after{content:'';flex:1;height:1px;background:color-mix(in oklab,var(--dtp-accent) 55%,transparent)}
+.dt-page .dt-ask{display:flex;align-items:center;gap:10px;padding:8px 10px 8px 14px;border:1px solid var(--dtp-line);border-radius:12px;background:var(--dtp-card)}
+.dt-askdot{width:7px;height:7px;border-radius:50%;background:var(--dtp-needs);flex:none}
+.dt-asktext{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dt-filegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;padding:4px 16px 16px}
 .dt-filegrid .dt-file{max-width:none}
 `
@@ -846,12 +864,12 @@ function Markdown({ text }) {
   })
 }
 
-function Collapse({ text, open: start }) {
+function Collapse({ text, open: start, short }) {
   const [open, setOpen] = useState(Boolean(start))
-  const long = text.length > 700 || text.split('\n').length > 14
+  const long = short ? text.length > 360 || text.split('\n').length > 6 : text.length > 700 || text.split('\n').length > 14
   return jsxs(Fragment, {
     children: [
-      jsx('div', { className: long && !open ? 'dt-clamp' : '', children: jsx(Markdown, { text }) }),
+      jsx('div', { className: long && !open ? (short ? 'dt-clamp dt-clamp-s' : 'dt-clamp') : '', children: jsx(Markdown, { text }) }),
       long ? jsx('button', { type: 'button', className: 'dt-more', onClick: () => setOpen(!open), children: open ? 'Show less' : 'Show more' }) : null
     ]
   })
@@ -1019,8 +1037,9 @@ function Nav({ rows, counts }) {
 /* ─── Everything feed ────────────────────────────────────────────────────── */
 
 /** Group feed items into blocks: date separators, and runs of updates from the same task under one header. */
-function groupFeed(items) {
+function groupFeed(items, seen) {
   const blocks = []
+  let marked = !seen
   let lastAt = 0
   let lastDay = ''
   items.forEach((item) => {
@@ -1030,12 +1049,29 @@ function groupFeed(items) {
       lastDay = day
     }
     lastAt = item.at
+    if (!marked && item.at > seen && item.kind !== 'me') {
+      blocks.push({ kind: 'new', id: 'new' + item.id })
+      marked = true
+    }
     const prev = blocks[blocks.length - 1]
-    if ((item.kind === 'update' || item.kind === 'followup') && prev?.kind === 'thread' && prev.task === item.task) prev.items.push(item)
-    else if (item.kind === 'update' || item.kind === 'followup') blocks.push({ kind: 'thread', id: 't' + item.id, task: item.task, title: item.title, items: [item] })
+    if (item.kind === 'update' && prev?.kind === 'thread' && prev.task === item.task) prev.items.push(item)
+    else if (item.kind === 'update') blocks.push({ kind: 'thread', id: 't' + item.id, task: item.task, title: item.title, items: [item] })
     else blocks.push(item)
   })
   return blocks
+}
+
+/** One quiet line in the thread for something DuoTask did on a task: its ring, a verb, the task name. */
+function TaskLine({ id, verb, byId, title }) {
+  const row = byId[id]
+  return jsxs('div', {
+    className: 'dt-tline',
+    children: [
+      jsx(Ring, { status: row?.status || 'review', progress: row?.progress, size: 13 }, 'r'),
+      verb ? jsx('span', { className: 'dt-tverb', children: verb }, 'v') : null,
+      jsx(TaskLink, { id, children: row?.title || title || 'a task' }, 'l')
+    ]
+  })
 }
 
 function Thread({ block, byId }) {
@@ -1064,32 +1100,25 @@ function Proposal({ p, byId }) {
   const [busy, setBusy] = useState(false)
   return jsxs('div', {
     className: 'dt-ask',
+    title: `${p.message}${p.reason ? `\n\nWhy: ${p.reason}` : ''}`,
     children: [
-      jsx('div', {
-        children:
-          p.kind === 'new'
-            ? 'Suggested task:'
-            : jsxs(Fragment, { children: ['DuoTask wants to send this into ', jsx(TaskLink, { id: p.task, children: row?.title || 'a task' }), ':'] })
-      }),
-      jsx('div', { children: `“${p.message}”` }),
-      p.reason ? jsx('small', { children: p.reason }) : null,
-      jsxs('div', {
-        className: 'dt-actions',
-        children: [
-          jsxs('button', {
-            type: 'button',
-            className: 'dt-btn dt-primary',
-            disabled: busy,
-            onClick: async () => {
-              setBusy(true)
-              await runProposal(p, true)
-              setBusy(false)
-            },
-            children: [busy ? jsx(Spin, {}) : icon('check'), 'Do it']
-          }),
-          jsx('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: () => dismiss(p), children: 'Dismiss' })
-        ]
-      })
+      jsx('span', { className: 'dt-askdot' }, 'd'),
+      jsx('span', {
+        className: 'dt-asktext',
+        children: p.kind === 'new' ? `Start: ${firstSentence(p.message)}` : jsxs(Fragment, { children: ['Follow up on ', jsx(TaskLink, { id: p.task, children: row?.title || 'a task' })] })
+      }, 't'),
+      jsxs('button', {
+        type: 'button',
+        className: 'dt-btn dt-primary',
+        disabled: busy,
+        onClick: async () => {
+          setBusy(true)
+          await runProposal(p, true)
+          setBusy(false)
+        },
+        children: [busy ? jsx(Spin, {}) : null, 'Do it']
+      }, 'o'),
+      jsx('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: () => dismiss(p), children: 'Dismiss' }, 'x')
     ]
   })
 }
@@ -1104,7 +1133,12 @@ function Feed({ byId, data, split }) {
   const items = feed.data?.items || []
   const today = data?.days?.[todayKey()]
   const busy = Boolean(today && (live[today] === 'working' || live[today] === 'streaming' || live[today] === 'starting'))
-  const blocks = useMemo(() => groupFeed(items), [items])
+  // What you had seen when you opened the page; the "New" line stays put while you read.
+  const [seen] = useState(() => Number(ctx.storage.get('seen', 0)) || 0)
+  useEffect(() => {
+    if (items.length) ctx.storage.set('seen', Math.max(seen, ...items.map((i) => i.at)))
+  }, [items.length])
+  const blocks = useMemo(() => groupFeed(items, seen), [items, seen])
   const asks = (data?.proposals || []).filter((p) => p.needs_ok)
   const end = useRef(null)
   const [starting, setStarting] = useState(false)
@@ -1116,7 +1150,7 @@ function Feed({ byId, data, split }) {
       : jsxs('div', {
           className: 'dt-feed',
           children: [
-            jsx('button', { type: 'button', className: 'dt-more', style: { alignSelf: 'center' }, onClick: () => $feedDays.set(days + 4), children: 'Show earlier' }),
+            items.length ? jsx('button', { type: 'button', className: 'dt-earlier', onClick: () => $feedDays.set(days + 4), children: 'Show earlier' }) : null,
             !items.length
               ? jsxs('div', {
                   className: 'dt-empty',
@@ -1129,25 +1163,13 @@ function Feed({ byId, data, split }) {
               : null,
             ...blocks.map((b) => {
               if (b.kind === 'sep') return jsx('div', { className: 'dt-sep', children: b.label }, b.id)
+              if (b.kind === 'new') return jsx('div', { className: 'dt-new', children: jsx('span', { children: 'New' }) }, b.id)
               if (b.kind === 'thread') return jsx(Thread, { block: b, byId }, b.id)
               if (b.kind === 'me') return jsx('div', { className: 'dt-me', children: b.text }, b.id)
               if (b.kind === 'duo' && /^ready\.?$/i.test(b.text.trim())) return null
-              if (b.kind === 'duo') return jsxs('div', { className: 'dt-bubble', children: [jsx(Collapse, { text: bodyOf(b.text) }), jsx(Files, { paths: b.files })] }, b.id)
-              if (b.kind === 'started')
-                return jsxs(
-                  'div',
-                  {
-                    className: 'dt-event',
-                    children: [
-                      icon('play-circle'),
-                      'DuoTask started ',
-                      jsx(TaskLink, { id: b.task, children: byId[b.task]?.title || b.title || 'a task' }),
-                      ' · ',
-                      jsx(TaskLink, { onClick: () => openChat(b.task), children: 'Open session' })
-                    ]
-                  },
-                  b.id
-                )
+              if (b.kind === 'duo') return jsxs('div', { className: 'dt-bubble dt-duo', children: [jsx(Collapse, { text: bodyOf(b.text), short: true }), jsx(Files, { paths: b.files })] }, b.id)
+              if (b.kind === 'started') return jsx(TaskLine, { id: b.task, verb: 'Started', byId, title: b.title }, b.id)
+              if (b.kind === 'followup') return jsx(TaskLine, { id: b.task, verb: b.auto ? 'Followed up on' : 'You followed up on', byId, title: b.title }, b.id)
               return null
             }),
             busy
@@ -1192,7 +1214,7 @@ function Feed({ byId, data, split }) {
       jsx(Composer, {
         placeholder: 'Message DuoTask',
         onSend: talk,
-        children: busy
+        children: busy || items.length
           ? null
           : jsx('div', { className: 'dt-chips', children: CHIPS.map((c) => jsx('button', { type: 'button', className: 'dt-chip', onClick: () => talk(c), children: c }, c)) })
       })
