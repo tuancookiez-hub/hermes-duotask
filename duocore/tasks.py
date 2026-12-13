@@ -1,0 +1,156 @@
+"""Read Hermes chats from state.db as DuoTask tasks.
+
+Read-only: every connection opens the database with ``mode=ro``. Nothing here imports Hermes, so the
+tests run against a throwaway SQLite file.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import time
+from pathlib import Path
+
+# Sources that are machinery, not conversations the user is having.
+SKIP_SOURCES = {"subagent", "cron", "tool", "kanban", "kanban_worker", "scheduler", "background_review"}
+# Message display kinds that are not the user's own words or the agent's answer.
+QUIET_KINDS = {"hidden", "internal_notification", "process_complete", "async_delegation_complete"}
+# A chat whose last row is this fresh, and not a final reply, is treated as still working.
+FRESH_S = 180
+TEXT_CAP = 1200
+
+
+def home() -> Path:
+    try:
+        from hermes_constants import get_hermes_home  # the gateway process has it
+
+        return Path(get_hermes_home())
+    except Exception:
+        env = os.environ.get("HERMES_HOME")
+        return Path(env) if env else Path.home() / ".hermes"
+
+
+def connect(path: Path | None = None) -> sqlite3.Connection:
+    db = path or home() / "state.db"
+    conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=5)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def text_of(content) -> str:
+    """Message content is a string, or a JSON list of parts; keep only the text."""
+    if content is None:
+        return ""
+    raw = str(content)
+    if raw.startswith("[") and raw.endswith("]"):
+        try:
+            parts = json.loads(raw)
+            if isinstance(parts, list):
+                return "\n".join(
+                    str(p.get("text", "")) for p in parts if isinstance(p, dict) and p.get("type") in ("text", "input_text", None)
+                ).strip()
+        except ValueError:
+            pass
+    return raw.strip()
+
+
+def clip(text: str, cap: int = TEXT_CAP) -> str:
+    return text if len(text) <= cap else text[: cap - 1].rstrip() + "…"
+
+
+def asks(reply: str) -> bool:
+    """True when the reply's closing lines put a question to the user."""
+    tail = [line.strip() for line in reply.strip().splitlines() if line.strip()][-3:]
+    return any(line.rstrip("*_ )").endswith("?") for line in tail)
+
+
+MEDIA = re.compile(r"^\s*MEDIA:(\S.*?)\s*$", re.M)
+
+
+def files(reply: str) -> list[str]:
+    return [m.group(1) for m in MEDIA.finditer(reply)][:6]
+
+
+def _rows(conn, session_id: str, limit: int):
+    return conn.execute(
+        "select role, content, tool_name, display_kind, finish_reason, timestamp from messages "
+        "where session_id = ? and coalesce(active, 1) = 1 order by id desc limit ?",
+        (session_id, limit),
+    ).fetchall()
+
+
+def _spoken(row) -> bool:
+    """A row the user would recognise as part of the conversation."""
+    return row["role"] in ("user", "assistant") and (row["display_kind"] or None) not in QUIET_KINDS and bool(text_of(row["content"]))
+
+
+def summarize(conn, s, now: float) -> dict:
+    rows = _rows(conn, s["id"], 60)
+    last = rows[0] if rows else None
+    reply = next((r for r in rows if r["role"] == "assistant" and _spoken(r) and r["display_kind"] != "failed_turn"), None)
+    user = next((r for r in rows if r["role"] == "user" and _spoken(r)), None)
+    first = conn.execute(
+        "select content from messages where session_id = ? and role = 'user' and display_kind is null order by id limit 1",
+        (s["id"],),
+    ).fetchone()
+    updated = max(filter(None, [s["last_activity_at"], last["timestamp"] if last else None, s["started_at"]]))
+    final = bool(last) and last["role"] == "assistant" and last["finish_reason"] == "stop" and last["display_kind"] != "failed_turn"
+    failed = bool(last) and last["display_kind"] == "failed_turn"
+    fresh = now - updated < FRESH_S
+    reply_text = text_of(reply["content"]) if reply else ""
+    state = (
+        "working" if not final and not failed and fresh
+        else "stopped" if not final
+        else "needs_input" if asks(reply_text)
+        else "review"
+    )
+    return {
+        "id": s["id"],
+        "title": s["title"] or "",
+        "source": s["source"],
+        "started_at": s["started_at"],
+        "updated_at": updated,
+        "activity": s["last_activity_description"] or "",
+        "end_reason": s["end_reason"],
+        "message_count": s["message_count"] or 0,
+        "revision": f"{s['message_count'] or 0}:{int(updated)}",
+        "cwd": s["cwd"],
+        "model": s["model"],
+        "profile": s["profile_name"],
+        "state": state,
+        "first_ask": clip(text_of(first["content"]) if first else "", 600),
+        "last_ask": clip(text_of(user["content"]) if user else "", 600),
+        "last_reply": clip(reply_text),
+        "files": files(reply_text),
+    }
+
+
+def list_tasks(conn, days: float = 7, limit: int = 80, now: float | None = None) -> list[dict]:
+    now = now or time.time()
+    since = now - days * 86400
+    sessions = conn.execute(
+        "select * from sessions where coalesce(hidden, 0) = 0 and coalesce(archived, 0) = 0 "
+        "and coalesce(message_count, 0) > 0 and coalesce(last_activity_at, started_at) >= ? "
+        "order by coalesce(last_activity_at, started_at) desc limit ?",
+        (since, limit * 3),
+    ).fetchall()
+    keep = [s for s in sessions if (s["source"] or "") not in SKIP_SOURCES]
+    return sorted((summarize(conn, s, now) for s in keep[:limit]), key=lambda t: -t["updated_at"])
+
+
+def steps(conn, session_id: str, limit: int = 40) -> list[dict]:
+    """The conversation as the user saw it, oldest first: their asks and the agent's answers."""
+    rows = [r for r in _rows(conn, session_id, 600) if _spoken(r) and r["display_kind"] != "failed_turn"]
+    return [
+        {"role": r["role"], "text": clip(text_of(r["content"]), 4000), "at": r["timestamp"], "steer": r["display_kind"] == "steer"}
+        for r in reversed(rows[:limit])
+    ]
+
+
+def task(conn, session_id: str, now: float | None = None) -> dict | None:
+    s = conn.execute("select * from sessions where id = ?", (session_id,)).fetchone()
+    if s is None:
+        return None
+    return {**summarize(conn, s, now or time.time()), "steps": steps(conn, session_id)}
