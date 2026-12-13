@@ -584,6 +584,12 @@ const CSS = `
 .dt-ring.dt-st-waiting{border-style:double;border-width:3px}
 .dt-ring.dt-st-done{background:currentColor}
 @keyframes dt-spin{to{transform:rotate(360deg)}}
+.dt-tick{position:relative;width:16px;height:16px;margin-top:1px;cursor:pointer;display:block}
+.dt-tick .dt-ring{margin-top:1px}
+.dt-tickmark{position:absolute;inset:0;display:none;align-items:center;justify-content:center;border-radius:50%;
+ background:var(--dt-ready);color:var(--ui-bg-editor,#000)}
+.dt-tick:hover .dt-tickmark{display:flex}
+.dt-tick:hover .dt-ring{visibility:hidden}
 .dt-files{grid-column:2/4;display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
 .dt-file{display:flex;flex-direction:column;gap:3px;min-width:130px;max-width:200px;padding:10px 12px;border-radius:10px;
  border:1px solid var(--dt-line);background:var(--dt-card);cursor:pointer;text-align:left;color:var(--dt-text);font:inherit}
@@ -1061,7 +1067,18 @@ function Row({ row, selected }) {
     className: 'dt-row' + (selected ? ' dt-on' : ''),
     onClick: () => openTask(row.task.id),
     children: [
-      jsx(Ring, { status: row.status }),
+      row.status === 'working'
+        ? jsx(Ring, { status: row.status })
+        : jsx('span', {
+            className: 'dt-tick',
+            role: 'button',
+            title: row.status === 'done' ? 'Reopen' : 'Mark as done',
+            onClick: (event) => {
+              event.stopPropagation()
+              toggleDone(row.task)
+            },
+            children: [jsx(Ring, { status: row.status }, 'r'), jsx('span', { className: 'dt-tickmark', children: icon(row.status === 'done' ? 'issue-reopened' : 'check') }, 'c')]
+          }),
       jsx('div', { className: 'dt-title', children: row.title }),
       jsx('div', { className: 'dt-age', children: planning ? jsx(Spin, {}) : ago(row.task.updated_at) }),
       jsxs('div', {
