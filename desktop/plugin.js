@@ -534,6 +534,7 @@ const CSS = `
  --dt-needs:var(--portal-status-attention,var(--ui-yellow,#d9a400));
  --dt-ready:var(--portal-status-online,var(--ui-green,#3fb950));
  height:100%;display:grid;grid-template-columns:210px minmax(0,1fr);color:var(--dt-text);
+ background:var(--portal-page-background,var(--ui-bg-editor));position:relative;isolation:isolate;
  font-family:var(--portal-font-body,inherit);font-size:13px;min-height:0;overflow:hidden}
 .dt-page.dt-split{grid-template-columns:210px minmax(0,1fr) minmax(380px,46%)}
 .dt-page.dt-narrow{grid-template-columns:minmax(0,1fr)}
@@ -660,7 +661,9 @@ const CSS = `
 .dt-working{display:flex;align-items:center;gap:8px;color:var(--dt-accent);padding:8px 0}
 .dt-compose{padding:8px 18px 14px}
 .dt-compose .dt-field{max-width:760px;margin:0 auto;align-items:flex-end}
-.dt-compose textarea{max-height:160px;min-height:20px}
+.dt-compose .dt-field{align-items:center;min-height:44px;box-sizing:border-box}
+.dt-page .dt-field textarea{box-sizing:border-box;display:block;margin:0;padding:12px 0;min-height:44px;max-height:160px;
+ line-height:20px;font-size:13px;overflow-y:auto;border:0;box-shadow:none;background:none}
 .dt-modes{max-width:760px;margin:0 auto 6px;display:flex;gap:4px}
 .dt-chips{display:flex;gap:6px;flex-wrap:wrap;max-width:760px;margin:0 auto 8px}
 .dt-chip{border:1px solid var(--dt-line);background:none;color:var(--dt-text2);border-radius:999px;padding:4px 11px;cursor:pointer;font:inherit;font-size:12px}
@@ -833,7 +836,7 @@ function Composer({ placeholder, onSend, children }) {
     const el = box.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = Math.min(el.scrollHeight, 160) + 'px'
+    el.style.height = Math.max(44, Math.min(el.scrollHeight, 160)) + 'px'
   }, [text])
   const submit = async () => {
     if (!text.trim() || busy) return
