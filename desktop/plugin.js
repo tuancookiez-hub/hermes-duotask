@@ -531,6 +531,7 @@ const CSS = `
  --dtp-card:var(--portal-surface-card,var(--ui-bg-card,color-mix(in oklab,var(--ui-text-primary) 5%,transparent)));
  --dtp-field:var(--portal-surface-field,color-mix(in oklab,var(--ui-text-primary) 4%,transparent));
  --dtp-accent:var(--portal-surface-brand,var(--ui-accent));
+ --dtp-ink:color-mix(in oklab,var(--dtp-accent) 45%,var(--ui-text-primary));
  --dtp-needs:var(--portal-status-attention,var(--ui-yellow,#d9a400));
  --dtp-ready:var(--portal-status-online,var(--ui-green,#3fb950));
  height:100%;display:grid;grid-template-columns:210px minmax(0,1fr);color:var(--dtp-text);
@@ -541,7 +542,7 @@ const CSS = `
 .dt-col{display:flex;flex-direction:column;min-height:0;min-width:0}
 .dt-nav{border-right:1px solid var(--dtp-line);padding:12px 8px;gap:2px;overflow:auto}
 .dt-brand{display:flex;align-items:center;gap:8px;font-weight:600;font-size:15px;padding:4px 10px 12px;font-family:var(--portal-font-display,inherit)}
-.dt-brand .dt-mark{color:var(--dtp-accent)}
+.dt-brand .dt-mark{color:var(--dtp-ink)}
 .dt-navi{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:8px;border:0;background:none;color:var(--dtp-text2);
  cursor:pointer;font:inherit;width:100%;text-align:left}
 .dt-navi:hover{background:var(--dtp-hover);color:var(--dtp-text)}
@@ -565,7 +566,7 @@ const CSS = `
 .dt-icon .codicon,.dt-navi .codicon,.dt-brand .codicon{font-size:18px}
 .dt-icon{width:32px;height:32px}
 .dt-icon[disabled]{opacity:.4;cursor:default}
-.dt-icon.dt-on{color:var(--dtp-accent)}
+.dt-icon.dt-on{color:var(--dtp-ink)}
 .dt-tabs{display:flex;gap:4px;padding:2px 12px 8px}
 .dt-tab{border:0;background:none;color:var(--dtp-text2);padding:4px 10px;border-radius:7px;cursor:pointer;font:inherit}
 .dt-tab:hover{background:var(--dtp-hover);color:var(--dtp-text)}
@@ -578,7 +579,11 @@ const CSS = `
 .dt-field input::placeholder,.dt-field textarea::placeholder{color:var(--dtp-text3)}
 .dt-settings{margin:4px 4px 8px;padding:10px 12px;border:1px solid var(--dtp-line);border-radius:10px;display:grid;gap:10px;font-size:12px}
 .dt-setrow{display:flex;align-items:center;gap:10px;color:var(--dtp-text2)}
-.dt-setrow span{flex:1}
+.dt-setrow > .dt-setlabel{flex:1;min-width:0}
+.dt-setrow [role=switch]{flex:none}
+.dt-setdays{display:flex;gap:2px;padding:2px;border-radius:8px;background:var(--dtp-field);border:1px solid var(--dtp-line)}
+.dt-setdays .dt-tab{padding:3px 9px;font-size:12px}
+.dt-setcol{flex-direction:column;align-items:stretch;gap:6px}
 .dt-setrow input[type=time]{background:var(--dtp-field);border:1px solid var(--dtp-line);color:var(--dtp-text);border-radius:6px;padding:2px 4px;font:inherit}
 .dt-scroll{flex:1;overflow:auto;min-height:0;padding:0 8px 16px}
 .dt-sec{display:flex;align-items:center;gap:6px;padding:12px 8px 6px;color:var(--dtp-text2);font-weight:500;
@@ -593,7 +598,7 @@ const CSS = `
 .dt-row .dt-sub{grid-column:2/4;color:var(--dtp-text3);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .dt-row .dt-next{grid-column:2/4;color:var(--dtp-text3);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.85}
 .dt-st{font-weight:500}
-.dt-st-working{color:var(--dtp-accent)}.dt-st-needs_input{color:var(--dtp-needs)}.dt-st-review{color:var(--dtp-ready)}
+.dt-st-working{color:var(--dtp-ink)}.dt-st-needs_input{color:var(--dtp-needs)}.dt-st-review{color:var(--dtp-ready)}
 .dt-st-waiting,.dt-st-stopped,.dt-st-snoozed{color:var(--dtp-text3)}.dt-st-done{color:var(--dtp-text3)}
 .dt-ring2{display:block;flex:none;margin-top:2px;overflow:visible}
 .dt-spinring{animation:dt-spin 1.1s linear infinite;transform-origin:50% 50%}
@@ -637,7 +642,7 @@ const CSS = `
 .dt-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;color:var(--dtp-text3);margin-bottom:14px}
 .dt-goal{color:var(--dtp-text2);line-height:1.5;margin:0 0 6px}
 .dt-goal b{color:var(--dtp-text3);font-weight:500;margin-right:8px;font-size:11px;text-transform:uppercase;letter-spacing:.05em}
-.dt-link{background:none;border:0;padding:0;color:var(--dtp-accent);cursor:pointer;font:inherit;display:inline-flex;align-items:center;gap:4px}
+.dt-link{background:none;border:0;padding:0;color:var(--dtp-ink);cursor:pointer;font:inherit;display:inline-flex;align-items:center;gap:4px}
 .dt-link:hover{text-decoration:underline}
 .dt-openlink{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid var(--dtp-line);
  background:none;color:var(--dtp-text);font:inherit;font-weight:500;cursor:pointer;transition:border-color .15s,background .15s}
@@ -661,7 +666,7 @@ const CSS = `
 .dt-btn:hover{border-color:var(--dtp-accent)}
 .dt-btn.dt-primary{background:var(--dtp-text);color:var(--ui-bg-editor,var(--dtp-card));border-color:transparent}
 .dt-btn[disabled]{opacity:.5;cursor:default}
-.dt-working{display:flex;align-items:center;gap:8px;color:var(--dtp-accent);padding:8px 0}
+.dt-working{display:flex;align-items:center;gap:8px;color:var(--dtp-text2);padding:8px 0}
 .dt-compose{padding:8px 18px 14px}
 .dt-compose .dt-field{max-width:760px;margin:0 auto;align-items:flex-end}
 .dt-compose .dt-field{align-items:center;min-height:44px;box-sizing:border-box}
@@ -697,7 +702,7 @@ const CSS = `
 .dt-mi{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:0;background:none;border-radius:7px;color:var(--dtp-text);font:inherit;cursor:pointer;text-align:left}
 .dt-mi > span:first-child{flex:1}
 .dt-mi:hover{background:var(--dtp-hover)}
-.dt-mcheck{color:var(--dtp-accent);display:inline-flex}
+.dt-mcheck{color:var(--dtp-ink);display:inline-flex}
 .dt-msep{height:1px;background:var(--dtp-line);margin:6px 4px}
 .dt-msub{padding-left:10px}
 .dt-row .dt-files{position:relative;padding-left:14px;margin-left:-14px}
@@ -731,7 +736,7 @@ const CSS = `
 .dt-ask .dt-link{font-weight:500}
 .dt-ask{border:1px solid var(--dtp-needs);border-radius:12px;padding:10px 14px;display:grid;gap:6px;background:var(--dtp-card)}
 .dt-ask small{color:var(--dtp-text3)}
-.dt-spark{color:var(--dtp-accent)}
+.dt-spark{color:var(--dtp-ink)}
 .dt-filegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;padding:4px 16px 16px}
 .dt-filegrid .dt-file{max-width:none}
 `
@@ -918,7 +923,7 @@ function Settings() {
     jsxs('label', {
       className: 'dt-setrow',
       children: [
-        jsx('span', { children: label }),
+        jsx('span', { className: 'dt-setlabel', children: label }),
         Switch
           ? jsx(Switch, { checked: Boolean(s[key]), onCheckedChange: (value) => saveSettings({ [key]: value }) })
           : jsx('input', { type: 'checkbox', checked: Boolean(s[key]), onChange: (e) => saveSettings({ [key]: e.target.checked }) })
@@ -931,19 +936,22 @@ function Settings() {
       s.brief
         ? jsxs('label', {
             className: 'dt-setrow',
-            children: [jsx('span', { children: 'Brief at' }), jsx('input', { type: 'time', value: s.briefAt, onChange: (e) => saveSettings({ briefAt: e.target.value || '08:00' }) })]
+            children: [jsx('span', { className: 'dt-setlabel', children: 'Brief at' }), jsx('input', { type: 'time', value: s.briefAt, onChange: (e) => saveSettings({ briefAt: e.target.value || '08:00' }) })]
           })
         : null,
       toggle('follow', 'Send safe follow-ups by itself'),
       toggle('ai', 'AI plan cards'),
       toggle('notify', 'Notify me when work comes back'),
       jsxs('div', {
-        className: 'dt-setrow',
+        className: 'dt-setrow dt-setcol',
         children: [
-          jsx('span', { children: 'Tasks from the last' }),
-          ...[1, 7, 30].map((days) =>
-            jsx('button', { type: 'button', className: 'dt-tab' + (s.days === days ? ' dt-on' : ''), onClick: () => saveSettings({ days }), children: days === 1 ? '1d' : `${days}d` }, days)
-          )
+          jsx('span', { className: 'dt-setlabel', children: 'Show tasks from the last' }, 'l'),
+          jsx('div', {
+            className: 'dt-setdays',
+            children: [[1, 'Day'], [7, 'Week'], [30, 'Month']].map(([days, label]) =>
+              jsx('button', { type: 'button', className: 'dt-tab' + (s.days === days ? ' dt-on' : ''), onClick: () => saveSettings({ days }), children: label }, days)
+            )
+          }, 'd')
         ]
       }),
       jsx('button', { type: 'button', className: 'dt-link', onClick: () => runBrief(true), children: 'Write a brief now' })
