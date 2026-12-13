@@ -657,18 +657,20 @@ const CSS = `
 .dt-empty b{color:var(--dt-text2);font-weight:500;font-size:14px}
 /* Keep clear of the app's window buttons, which sit over the top-right corner of the page. */
 .dt-page > .dt-col:last-child > .dt-bar,.dt-page > .dt-col:last-child > .dt-head{padding-inline-end:max(14px,calc(var(--window-controls-right,0px) + 10px))}
-.dt-modes{position:relative;z-index:0;margin-bottom:-14px !important;height:44px;display:flex;align-items:flex-start}
+.dt-modes{position:relative;z-index:0;max-width:760px;margin:0 auto -12px !important;padding-left:28px;box-sizing:border-box;height:40px;display:flex;align-items:flex-start}
 .dt-compose .dt-field{position:relative;z-index:1;background:var(--ui-bg-editor,var(--dt-field))}
 .dt-flip{display:inline-flex;align-items:flex-start;gap:10px;border:0;background:none;padding:0;cursor:pointer;font:inherit;color:var(--dt-text3)}
-.dt-flip-card{width:46px;height:40px;box-sizing:border-box;border-radius:9px;border:1px solid var(--dt-line);background:var(--dt-card);
- display:flex;align-items:flex-start;gap:5px;padding:8px 8px 0;transition:transform .2s cubic-bezier(.3,.8,.2,1),border-color .15s}
-.dt-flip-card .dt-ring2{margin:0}
-.dt-flip-line{flex:1;height:2px;margin-top:5px;border-radius:2px;background:var(--dt-text3);opacity:.7}
-.dt-flip-bubble{display:block;width:18px;height:7px;border-radius:4px;background:var(--dt-text3);opacity:.55}
-.dt-flip-card:has(.dt-flip-bubble){flex-direction:column;gap:4px}
-.dt-flip-me{align-self:flex-end;width:13px;opacity:.85}
-.dt-flip-label{padding-top:9px;font-weight:500;opacity:0;transform:translateX(-4px);transition:opacity .18s,transform .2s cubic-bezier(.3,.8,.2,1)}
-.dt-flip:hover .dt-flip-card,.dt-flip:focus-visible .dt-flip-card{transform:translateY(-3px);border-color:var(--dt-text3)}
+.dt-flip-card{width:62px;height:40px;box-sizing:border-box;border-radius:9px;border:1px solid var(--dt-line3);
+ background:var(--dt-card);display:flex;align-items:flex-start;gap:6px;padding:8px 9px 0;
+ transition:transform .2s cubic-bezier(.3,.8,.2,1),border-color .15s}
+.dt-flip-glyph{display:inline-flex;color:var(--dt-text2);line-height:1}
+.dt-flip-glyph .codicon{font-size:12px}
+.dt-flip-glyph .dt-ring2{margin:0}
+.dt-flip-lines{flex:1;display:flex;flex-direction:column;gap:3px;padding-top:3px}
+.dt-flip-lines i{display:block;height:1.5px;border-radius:1px;background:var(--dt-text3);opacity:.55}
+.dt-flip-lines i:last-child{width:65%}
+.dt-flip-label{padding-top:8px;font-size:13px;font-weight:500;opacity:0;transform:translateX(-4px);transition:opacity .18s,transform .2s cubic-bezier(.3,.8,.2,1)}
+.dt-flip:hover .dt-flip-card,.dt-flip:focus-visible .dt-flip-card{transform:translateY(-3px);border-color:var(--dt-line)}
 .dt-flip:hover .dt-flip-label,.dt-flip:focus-visible .dt-flip-label{opacity:1;transform:none;color:var(--dt-text2)}
 .dt-menuwrap{position:relative}
 .dt-menu{position:absolute;right:0;top:36px;z-index:30;min-width:210px;padding:6px;border-radius:12px;border:1px solid var(--dt-line);
@@ -1458,9 +1460,10 @@ function ModeToggle({ row, mode }) {
     children: [
       jsx('span', {
         className: 'dt-flip-card',
-        children: chat
-          ? [jsx(Ring, { status: row.status, progress: row.progress, size: 12 }, 'r'), jsx('span', { className: 'dt-flip-line' }, 'l')]
-          : [jsx('span', { className: 'dt-flip-bubble' }, 'a'), jsx('span', { className: 'dt-flip-bubble dt-flip-me' }, 'b')]
+        children: [
+          jsx('span', { className: 'dt-flip-glyph', children: chat ? jsx(Ring, { status: row.status, progress: row.progress, size: 11 }) : icon('comment') }, 'g'),
+          jsxs('span', { className: 'dt-flip-lines', children: [jsx('i', {}, 'a'), jsx('i', {}, 'b')] }, 'l')
+        ]
       }, 'c'),
       jsx('span', { className: 'dt-flip-label', children: chat ? 'Show overview' : 'Show chat' }, 't')
     ]
