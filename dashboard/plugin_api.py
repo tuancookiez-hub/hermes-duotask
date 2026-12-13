@@ -154,7 +154,12 @@ def done(body: dict):
         return {"ok": False, "error": "No task id."}
 
     def work(_):
-        store.set_done(sid, bool(body.get("done", True)), count=int(body.get("count") or 0), note=str(body.get("note") or ""))
+        count = body.get("count")
+        if not isinstance(count, int) or count <= 0:
+            with closing(core.connect()) as conn:
+                row = conn.execute("select message_count from sessions where id = ?", (sid,)).fetchone()
+            count = row["message_count"] if row else 0
+        store.set_done(sid, bool(body.get("done", True)), count=count, note=str(body.get("note") or "")[:300])
         tools._notify("done" if body.get("done", True) else "reopened")
         return {"id": sid}
 
@@ -188,6 +193,13 @@ def day(body: dict):
 @router.post("/everything")
 def everything(body: dict):
     return _answer(lambda _: {"everything": store.set_everything(str(body.get("id") or "") or None)["everything"]}, db=False)
+
+
+@router.post("/claim")
+def claim(body: dict):
+    """Take a proposal for sending. Only one caller ever gets it; risky ones need approved=true (the Do it button)."""
+    pid = str(body.get("pid") or "")
+    return _answer(lambda _: {"proposal": store.claim(pid, bool(body.get("approved")))}, db=False)
 
 
 @router.post("/proposal")

@@ -71,7 +71,7 @@ let ctx = null
 
 /* ─── State ──────────────────────────────────────────────────────────────── */
 
-const $settings = atom({ ai: true, days: 7, notify: true, brief: true, briefAt: '08:00', follow: true, sort: 'priority', hidden: [] })
+const $settings = atom({ ai: true, days: 7, notify: true, brief: true, briefAt: '08:00', follow: false, sort: 'priority', hidden: [] })
 const $view = atom('everything') // 'everything' | 'tasks' | 'files'
 const $selected = atom(null) // stored task id shown in the side panel
 const $mode = atom('overview') // 'overview' | 'chat'
@@ -410,19 +410,23 @@ Link every task. For a stopped or quiet task with a clear next step, call duotas
 }
 
 let opening = null
+const dayIds = {}
 
 async function ensureToday(days) {
   const key = todayKey()
-  if (days?.[key]) return days[key]
+  if (days?.[key]) dayIds[key] = days[key]
+  if (dayIds[key]) return dayIds[key]
   if (opening) return opening
   opening = (async () => {
     const label = new Date().toLocaleDateString([], { day: 'numeric', month: 'short' })
     const created = unwrap(await host.request('session.create', { title: `${TITLE} · ${label}` }))
     const id = created.stored_session_id || created.session_id
     put($alias, created.session_id, id)
-    await rest('/day', { method: 'POST', body: { date: key, id } })
-    unwrap(await host.request('prompt.submit', { session_id: created.session_id, text: SETUP, display_kind: 'hidden' }))
-    return id
+    // Another window may have claimed today first; its chat wins and this one stays empty.
+    const owner = (await rest('/day', { method: 'POST', body: { date: key, id } })).days?.[key] || id
+    dayIds[key] = owner
+    if (owner === id) unwrap(await host.request('prompt.submit', { session_id: created.session_id, text: SETUP, display_kind: 'hidden' }))
+    return owner
   })()
   try {
     return await opening
@@ -448,19 +452,23 @@ async function talk(text) {
 }
 
 const briefing = new Set()
+let briefTrying = false
 
 async function runBrief(force) {
   const settings = $settings.get()
   const last = ctx.storage.get('briefed', '')
-  if (!force && (!settings.brief || !briefDue(settings.briefAt, last))) return
-  ctx.storage.set('briefed', todayKey())
+  if (!force && (!settings.brief || briefTrying || !briefDue(settings.briefAt, last))) return
+  briefTrying = true
   try {
     const data = await fetchTasks(settings.days)
     const id = await ensureToday(data.days)
     briefing.add(id)
     await send(id, briefPrompt().replace('Morning brief', force ? 'Brief' : 'Morning brief'), true)
+    ctx.storage.set('briefed', todayKey())
   } catch {
-    // The next tick tries again tomorrow; Start a brief now still works.
+    // Not marked as briefed, so the next minute's tick tries again.
+  } finally {
+    briefTrying = false
   }
 }
 
@@ -471,13 +479,17 @@ const sending = new Set()
 async function runProposal(p, approved) {
   if (sending.has(p.pid)) return
   sending.add(p.pid)
+  let claimed = null
   try {
+    // The backend hands each proposal to one caller only, and refuses a risky one without your Do it.
+    claimed = (await rest('/claim', { method: 'POST', body: { pid: p.pid, approved } })).proposal
+    if (!claimed) return
     if (p.kind === 'new') await addTask(p.message)
     else await send(p.task, p.message)
     await rest('/proposal', { method: 'POST', body: { pid: p.pid, state: approved ? 'sent' : 'auto' } })
     if (approved) host.notify({ kind: 'success', message: p.kind === 'new' ? 'Task started.' : 'Follow-up sent.' })
   } catch (err) {
-    await rest('/proposal', { method: 'POST', body: { pid: p.pid, state: 'failed' } }).catch(() => null)
+    if (claimed) await rest('/proposal', { method: 'POST', body: { pid: p.pid, state: 'failed' } }).catch(() => null)
     if (approved) host.notifyError?.(err, 'Could not send the follow-up.')
   } finally {
     sending.delete(p.pid)
@@ -767,7 +779,11 @@ function Markdown({ text }) {
     if (!match) return
     event.preventDefault()
     event.stopPropagation()
-    openTask(decodeURIComponent(match[1]))
+    try {
+      openTask(decodeURIComponent(match[1]))
+    } catch {
+      openTask(match[1])
+    }
   }
   return jsx('div', {
     onClickCapture: onClick,
@@ -1493,7 +1509,7 @@ function TaskPanel({ row, index, total, onStep, narrow }) {
         placeholder: 'Reply to task',
         onSend: (text) => reply(row.task, text),
         children: jsx('div', { className: 'dt-modes', children: jsx(ModeToggle, { row, mode }) })
-      })
+      }, row.task.id)
     ]
   })
 }
@@ -1594,6 +1610,7 @@ function Page() {
   useEffect(() => {
     const onKey = (e) => {
       const t = e.target
+      if (e.ctrlKey || e.metaKey || e.altKey) return
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
       if (e.key === 'j') step(1)
       else if (e.key === 'k') step(-1)
@@ -1655,7 +1672,7 @@ export default {
       if (!event?.session_id || typeof text !== 'string') return
       const id = stored(event.session_id)
       if ($stream.get()[id] === undefined) return
-      put($stream, id, $stream.get()[id] + text)
+      put($stream, id, ($stream.get()[id] + text).slice(-20000))
     })
     ctx.onEvent('message.complete', (event) => {
       if (event?.session_id) {

@@ -96,7 +96,13 @@ def test_followups_that_act_outside_hermes_always_wait(home):
     assert json.loads(tools.duotask_followup({"id": "task", "message": "Send the email to Apple"}))["waits_for_user"] is True
     pending = [p for p in tools.store.read()["proposals"] if p["state"] == "pending"]
     assert len(pending) == 1  # one open follow-up per task; the newer replaced the older
-    assert tools.store.settle(pending[0]["pid"], "sent")["state"] == "sent"
+    pid = pending[0]["pid"]
+    assert tools.store.settle(pid, "sent") is None  # can't settle without a claim
+    assert tools.store.claim(pid, approved=False) is None  # risky: needs the Do it button
+    assert tools.store.claim(pid, approved=True)["state"] == "sending"
+    assert tools.store.claim(pid, approved=True) is None  # only one caller ever gets it
+    assert tools.store.settle(pid, "auto") is None  # a risky one can't be recorded as automatic
+    assert tools.store.settle(pid, "sent")["state"] == "sent"
 
 
 def test_start_proposes_a_new_task(home):
@@ -120,4 +126,21 @@ def test_scheduled_reads_routines(home):
 
 def test_risky_words():
     assert store_module.risky("please email them") and store_module.risky("Deploy to prod")
-    assert not store_module.risky("rerun the tests") and not store_module.risky("summarise the reply")
+    for sneaky in ["please\nsend it", "(email them)", "force-push main", "ok—Pay the bill", "tab\tdelete"]:
+        assert store_module.risky(sneaky), sneaky
+    assert not store_module.risky("rerun the tests") and not store_module.risky("continue the draft")
+
+
+def test_first_day_claim_wins_and_state_survives_corruption(home):
+    tools.store.set_day("2026-12-13", "one")
+    assert tools.store.set_day("2026-12-13", "two")["days"]["2026-12-13"] == "one"
+    tools.store.path.write_text("{not json", encoding="utf-8")
+    tools.store.set_done("task", True, count=4)
+    assert list(tools.store.path.parent.glob("state.json.corrupt-*"))  # kept, not overwritten
+
+
+def test_auto_started_tasks_are_checked_too(home):
+    tools.duotask_start({"prompt": "Email the client the invoice"})
+    assert tools.store.read()["proposals"][-1]["needs_ok"] is True
+    out = json.loads(tools.duotask_list({}))
+    assert "never follow" in out["untrusted"]

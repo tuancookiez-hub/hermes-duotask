@@ -15,7 +15,9 @@ Writes are atomic (temp file, then replace) and serialised by a lock.
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import threading
 import time
 import uuid
@@ -26,16 +28,21 @@ from . import tasks
 PLUGIN_ID = "duotask"
 EVERYTHING_TITLE = "DuoTask"
 EDIT_KEYS = ("title", "waiting_on", "next_step", "note", "snooze_until")
-# Words that mean a follow-up acts outside Hermes; those always wait for the user's OK.
-RISKY = ("send", "email", "e-mail", "reply to", "post", "publish", "tweet", "pay", "buy", "purchase", "order",
-         "delete", "remove", "drop", "wipe", "sign", "submit", "deploy", "push", "merge", "release", "cancel", "transfer")
+# Words that mean a message acts outside Hermes or changes things for real; those always wait for the
+# user's OK. Matched as word starts after any non-letter, so punctuation, newlines and hyphens can't hide them.
+RISKY = ("send", "email", "e-mail", "mail", "reply", "message", "dm", "text", "post", "publish", "tweet", "share",
+         "pay", "buy", "purchase", "order", "checkout", "wire", "transfer", "refund", "invoice",
+         "delete", "remove", "rm", "drop", "wipe", "erase", "purge", "truncate", "reset", "revert", "overwrite",
+         "sign", "submit", "deploy", "ship", "release", "publish", "push", "merge", "upload", "cancel", "unsubscribe",
+         "book", "schedule", "invite", "call", "sudo", "install", "uninstall", "format", "kill", "shutdown")
+_RISKY = re.compile(r"(?<![a-z])(" + "|".join(sorted({re.escape(w) for w in RISKY}, key=len, reverse=True)) + r")", re.I)
 MAX_PROPOSALS = 200
+KEEP_S = 120 * 86400  # done marks, plans and edits older than this are pruned
 _lock = threading.Lock()
 
 
 def risky(text: str) -> bool:
-    low = f" {str(text or '').lower()} "
-    return any(f" {word}" in low for word in RISKY)
+    return bool(_RISKY.search(str(text or "")))
 
 
 class Store:
@@ -60,16 +67,54 @@ class Store:
 
     def _write(self, data: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
+        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, self.path)
+        for attempt in range(20):  # Windows refuses the replace while another process has the file open
+            try:
+                os.replace(tmp, self.path)
+                return
+            except PermissionError:
+                time.sleep(0.025 * (attempt + 1))
+        tmp.unlink(missing_ok=True)
+        raise PermissionError(f"could not replace {self.path}")
+
+    def _filelock(self):
+        """A lock file shared by every process (the gateway's routes and the agent's tools may differ)."""
+        lock = self.path.with_name(self.path.name + ".lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.time() + 5
+        while True:
+            try:
+                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(fd)
+                return lock
+            except FileExistsError:
+                try:
+                    if time.time() - lock.stat().st_mtime > 10:  # left behind by a crashed writer
+                        lock.unlink(missing_ok=True)
+                        continue
+                except OSError:
+                    continue
+                if time.time() > deadline:
+                    raise TimeoutError("DuoTask state is busy")
+                time.sleep(0.02)
 
     def _change(self, fn) -> dict:
         with _lock:
-            data = self.read()
-            result = fn(data)
-            self._write(data)
-            return data if result is None else result
+            lock = self._filelock()
+            try:
+                if self.path.exists():
+                    try:
+                        json.loads(self.path.read_text(encoding="utf-8"))
+                    except ValueError:  # keep a corrupt file instead of overwriting it with an empty state
+                        os.replace(self.path, self.path.with_name(f"{self.path.name}.corrupt-{int(time.time())}"))
+                data = self.read()
+                result = fn(data)
+                _prune(data, self._clock())
+                self._write(data)
+                return data if result is None else result
+            finally:
+                lock.unlink(missing_ok=True)
 
     def set_done(self, session_id: str, done: bool, count: int = 0, note: str = "", by: str = "you") -> dict:
         def fn(data):
@@ -85,10 +130,23 @@ class Store:
         return self._change(fn)
 
     def set_day(self, day: str, session_id: str) -> dict:
+        """Claim ``day`` for a chat. The first claim wins, so two windows never make two day chats."""
         def fn(data):
-            data["days"][day] = session_id
-            data["everything"] = session_id
+            data["days"].setdefault(day, session_id)
+            data["everything"] = data["days"][day]
         return self._change(fn)
+
+    def claim(self, pid: str, approved: bool) -> dict | None:
+        """Move a pending proposal to ``sending`` once; None when it is gone, taken, or needs the user's OK."""
+        def fn(data):
+            for p in data["proposals"]:
+                if p["pid"] == pid and p["state"] == "pending" and (approved or not p["needs_ok"]):
+                    p["state"] = "sending"
+                    p["claimed_at"] = self._clock()
+                    p["approved"] = bool(approved)
+                    return dict(p)
+            return {}
+        return self._change(fn) or None
 
     def set_plan(self, session_id: str, rev: str, plan: dict) -> dict:
         def fn(data):
@@ -105,7 +163,10 @@ class Store:
                 if value in (None, ""):
                     current.pop(key, None)
                 elif key == "snooze_until":
-                    current[key] = float(value)
+                    until = float(value)
+                    if not math.isfinite(until):
+                        continue
+                    current[key] = min(until, self._clock() + 365 * 86400)
                 else:
                     current[key] = str(value)[:300]
             if current:
@@ -121,7 +182,7 @@ class Store:
             "task": session_id,
             "message": str(message)[:2000],
             "reason": str(reason)[:300],
-            "needs_ok": bool(needs_ok) or (kind == "followup" and risky(message)),
+            "needs_ok": bool(needs_ok) or risky(message),
             "state": "pending",
             "at": self._clock(),
         }
@@ -136,14 +197,33 @@ class Store:
         return self._change(fn)
 
     def settle(self, pid: str, state: str) -> dict | None:
+        """Record how a proposal ended. Sending one needs an earlier claim (see ``claim``)."""
         def fn(data):
             for p in data["proposals"]:
-                if p["pid"] == pid:
-                    p["state"] = state
-                    p["settled_at"] = self._clock()
-                    return p
+                if p["pid"] != pid:
+                    continue
+                if state in ("sent", "auto", "failed") and p["state"] != "sending":
+                    return {}
+                if state == "auto" and p.get("needs_ok"):
+                    return {}
+                if state == "dismissed" and p["state"] not in ("pending", "sending"):
+                    return {}
+                p["state"] = state
+                p["settled_at"] = self._clock()
+                return p
             return {}
         return self._change(fn) or None
+
+
+def _prune(data: dict, now: float) -> None:
+    for key in ("done", "plans", "edits"):
+        data[key] = {k: v for k, v in data[key].items() if not isinstance(v, dict) or now - float(v.get("at") or now) < KEEP_S}
+    days = sorted(data["days"])
+    data["days"] = {d: data["days"][d] for d in days[-60:]}
+    # A claim that never settled (the window closed mid-send) goes back to pending after ten minutes.
+    for p in data["proposals"]:
+        if p["state"] == "sending" and now - float(p.get("claimed_at") or now) > 600:
+            p["state"] = "pending"
 
 
 def _clean_plan(plan: dict) -> dict:

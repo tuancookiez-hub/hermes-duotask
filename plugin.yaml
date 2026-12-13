@@ -1,10 +1,16 @@
 name: duotask
-version: "0.4.0"
+version: "0.4.1"
 description: "A Claude Duet-style home for Hermes Desktop. Everything: one feed with your DuoTask chat (a fresh one each day, opened by a morning brief at a time you pick) and updates from all your chats under each task name. Tasks: every recent chat with a status (Working, Needs input, Ready for review, Waiting on someone, Stopped, Done) and an AI plan card (goal, steps, what it waits on), plus an Overview / Chat panel to reply, open the chat or mark it done. Files and Sessions in the left column. Agent tools let the DuoTask chat list, read, update, start, follow up on and tick off tasks. Disclosures: reads state.db read-only and writes only its own state file and settings. Plan cards are optional llm.oneshot calls, one per changed chat. Chat messages are sent when you press Send, for the daily brief, for tasks the DuoTask chat starts, and for follow-ups; any follow-up that sends, posts, pays, deletes, signs, deploys or pushes waits for your Do it. No network requests of its own, no telemetry, no background processes."
 author: tuancookiez-hub
 license: MIT
 requires_hermes: ">=0.23.0"
-provides_tools: []
+provides_tools:
+  - duotask_list
+  - duotask_read
+  - duotask_update
+  - duotask_followup
+  - duotask_start
+  - duotask_mark_done
 provides_hooks: []
 provides_middleware: []
 requires_env: []
