@@ -641,19 +641,19 @@ const CSS = `
 .dt-empty b{color:var(--dt-text2);font-weight:500;font-size:14px}
 /* Keep clear of the app's window buttons, which sit over the top-right corner of the page. */
 .dt-page > .dt-col:last-child > .dt-bar,.dt-page > .dt-col:last-child > .dt-head{padding-inline-end:max(14px,calc(var(--window-controls-right,0px) + 10px))}
-.dt-seg{position:relative;display:inline-grid;grid-template-columns:1fr 1fr;padding:3px;border-radius:999px;border:1px solid var(--dt-line);background:var(--dt-field)}
-.dt-seg-pill{position:absolute;top:3px;bottom:3px;left:3px;width:calc(50% - 3px);border-radius:999px;background:var(--dt-sel);
- box-shadow:inset 0 0 0 1px var(--dt-line3);transition:transform .24s cubic-bezier(.3,.8,.2,1)}
-.dt-seg[data-mode=chat] .dt-seg-pill{transform:translateX(100%)}
-.dt-seg-btn{position:relative;z-index:1;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:100px;padding:5px 14px;
- border:0;background:none;border-radius:999px;color:var(--dt-text3);font:inherit;font-weight:500;cursor:pointer;transition:color .15s}
-.dt-seg-btn:before{content:'';position:absolute;inset:0;border-radius:999px;background:var(--dt-hover);opacity:0;transform:scale(.8);transition:opacity .18s,transform .2s cubic-bezier(.3,.8,.2,1)}
-.dt-seg-btn:hover:before{opacity:1;transform:scale(1)}
-.dt-seg-btn.dt-on:before{display:none}
-.dt-seg-btn:hover,.dt-seg-btn.dt-on{color:var(--dt-text)}
-.dt-seg-icon{display:inline-flex;transition:transform .22s cubic-bezier(.3,.8,.2,1)}
-.dt-seg-btn:hover .dt-seg-icon{transform:scale(1.15) rotate(-12deg)}
-.dt-seg-icon .dt-ring2{margin:0}
+.dt-modes{position:relative;z-index:0;margin-bottom:-14px !important;height:44px;display:flex;align-items:flex-start}
+.dt-compose .dt-field{position:relative;z-index:1;background:var(--ui-bg-editor,var(--dt-field))}
+.dt-flip{display:inline-flex;align-items:flex-start;gap:10px;border:0;background:none;padding:0;cursor:pointer;font:inherit;color:var(--dt-text3)}
+.dt-flip-card{width:46px;height:40px;box-sizing:border-box;border-radius:9px;border:1px solid var(--dt-line);background:var(--dt-card);
+ display:flex;align-items:flex-start;gap:5px;padding:8px 8px 0;transition:transform .2s cubic-bezier(.3,.8,.2,1),border-color .15s}
+.dt-flip-card .dt-ring2{margin:0}
+.dt-flip-line{flex:1;height:2px;margin-top:5px;border-radius:2px;background:var(--dt-text3);opacity:.7}
+.dt-flip-bubble{display:block;width:18px;height:7px;border-radius:4px;background:var(--dt-text3);opacity:.55}
+.dt-flip-card:has(.dt-flip-bubble){flex-direction:column;gap:4px}
+.dt-flip-me{align-self:flex-end;width:13px;opacity:.85}
+.dt-flip-label{padding-top:9px;font-weight:500;opacity:0;transform:translateX(-4px);transition:opacity .18s,transform .2s cubic-bezier(.3,.8,.2,1)}
+.dt-flip:hover .dt-flip-card,.dt-flip:focus-visible .dt-flip-card{transform:translateY(-3px);border-color:var(--dt-text3)}
+.dt-flip:hover .dt-flip-label,.dt-flip:focus-visible .dt-flip-label{opacity:1;transform:none;color:var(--dt-text2)}
 .dt-menuwrap{position:relative}
 .dt-menu{position:absolute;right:0;top:36px;z-index:30;min-width:210px;padding:6px;border-radius:12px;border:1px solid var(--dt-line);
  background:var(--portal-surface-floating,var(--ui-bg-elevated,var(--ui-bg-editor)));box-shadow:0 10px 30px color-mix(in oklab,var(--ui-bg-editor,black) 70%,transparent)}
@@ -1413,26 +1413,23 @@ function ChatView({ row }) {
   })
 }
 
+/** Duet-style switch: one small card tucked above the reply box. It previews the other view (the task's
+ *  ring and a summary line, or a chat bubble) and names it on hover. */
 function ModeToggle({ row, mode }) {
-  const button = (name, label, glyph) =>
-    jsxs(
-      'button',
-      {
-        type: 'button',
-        className: 'dt-seg-btn' + (mode === name ? ' dt-on' : ''),
-        'aria-pressed': mode === name,
-        onClick: () => $mode.set(name),
-        children: [jsx('span', { className: 'dt-seg-icon', children: glyph }, 'i'), jsx('span', { children: label }, 't')]
-      },
-      name
-    )
-  return jsxs('div', {
-    className: 'dt-seg',
-    'data-mode': mode,
+  const chat = mode === 'chat'
+  return jsxs('button', {
+    type: 'button',
+    className: 'dt-flip',
+    'aria-label': chat ? 'Show overview' : 'Show chat',
+    onClick: () => $mode.set(chat ? 'overview' : 'chat'),
     children: [
-      jsx('span', { className: 'dt-seg-pill' }, 'p'),
-      button('overview', 'Overview', jsx(Ring, { status: row.status, progress: row.progress, size: 14 })),
-      button('chat', 'Chat', icon('comment-discussion'))
+      jsx('span', {
+        className: 'dt-flip-card',
+        children: chat
+          ? [jsx(Ring, { status: row.status, progress: row.progress, size: 12 }, 'r'), jsx('span', { className: 'dt-flip-line' }, 'l')]
+          : [jsx('span', { className: 'dt-flip-bubble' }, 'a'), jsx('span', { className: 'dt-flip-bubble dt-flip-me' }, 'b')]
+      }, 'c'),
+      jsx('span', { className: 'dt-flip-label', children: chat ? 'Show overview' : 'Show chat' }, 't')
     ]
   })
 }
