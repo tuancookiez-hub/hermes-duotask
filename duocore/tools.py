@@ -12,7 +12,7 @@ import time
 from contextlib import closing
 from typing import Any
 
-from . import tasks
+from . import sources, tasks
 from .store import PLUGIN_ID, Store, merge
 
 logger = logging.getLogger(__name__)
@@ -59,8 +59,12 @@ def duotask_list(args: dict, **_: Any) -> str:
     days = min(max(float(args.get("days") or 7), 0.1), 90)
     want = args.get("status") or "open"
     try:
+        state = store.read()
         with closing(tasks.connect()) as conn:
-            rows = merge(tasks.list_tasks(conn, days=days, limit=80), store.read())
+            found = tasks.list_tasks(conn, days=days, limit=80)
+        if sources.enabled(state):  # other agents the user turned on in DuoTask
+            found = sorted(found + sources.list_tasks(state, days, 80), key=lambda t: -t["updated_at"])
+        rows = merge(found, state)
     except Exception as exc:  # noqa: BLE001 - a tool reports failure to the model instead of raising
         return _fail(exc)
     if want == "open":
@@ -81,6 +85,8 @@ def duotask_list(args: dict, **_: Any) -> str:
                 "id": r["id"],
                 "title": (r["edit"] or {}).get("title") or (r["plan"] or {}).get("title") or r["title"] or _first(r["first_ask"], 80),
                 "status": LABEL[r["status"]],
+                "from": {"claude-code": "Claude Code", "codex": "Codex"}.get(r.get("source") or "", "Hermes"),
+                "project": r.get("project") or None,
                 "waiting_on": r["waiting_on"] or None,
                 "goal": (r["plan"] or {}).get("goal") or None,
                 "where_it_is": (r["plan"] or {}).get("line") or None,
@@ -106,8 +112,11 @@ def duotask_read(args: dict, **_: Any) -> str:
     if not sid:
         return json.dumps({"ok": False, "error": "Give the task id from duotask_list."})
     try:
-        with closing(tasks.connect()) as conn:
-            found = tasks.task(conn, sid)
+        if sources.owner(sid):
+            found = sources.task(sid)
+        else:
+            with closing(tasks.connect()) as conn:
+                found = tasks.task(conn, sid)
     except Exception as exc:  # noqa: BLE001 - a tool reports failure to the model instead of raising
         return _fail(exc)
     if not found:
@@ -137,8 +146,11 @@ def duotask_mark_done(args: dict, **_: Any) -> str:
     if not sid:
         return json.dumps({"ok": False, "error": "Give the task id from duotask_list."})
     try:
-        with closing(tasks.connect()) as conn:
-            found = tasks.task(conn, sid)
+        if sources.owner(sid):
+            found = sources.task(sid)
+        else:
+            with closing(tasks.connect()) as conn:
+                found = tasks.task(conn, sid)
     except Exception as exc:  # noqa: BLE001 - a tool reports failure to the model instead of raising
         return _fail(exc)
     if not found:
@@ -149,6 +161,8 @@ def duotask_mark_done(args: dict, **_: Any) -> str:
 
 
 def _known(sid: str) -> dict | None:
+    if sources.owner(sid):
+        return sources.task(sid)
     with closing(tasks.connect()) as conn:
         return tasks.task(conn, sid)
 
@@ -181,6 +195,9 @@ def duotask_followup(args: dict, **_: Any) -> str:
     message = str(args.get("message") or "").strip()
     if not sid or not message:
         return json.dumps({"ok": False, "error": "Give the task id and the message to send into it."})
+    if sources.owner(sid):
+        return json.dumps({"ok": False, "error": "Sessions from other agents are read-only in DuoTask. Tell the user "
+                           "what to say there instead; they can resume it with the resume command."})
     try:
         found = _known(sid)
     except Exception as exc:  # noqa: BLE001 - a tool reports failure to the model instead of raising

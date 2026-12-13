@@ -45,6 +45,10 @@ has an **Undo**.
   (the conversation in place), switched with the small card above **Reply to task**. Replies go into
   that task's own chat. **Open chat** jumps to the chat in Hermes.
 - **Files** and **Sessions** in the left column.
+- **Other agents (optional, off by default):** if DuoTask finds Claude Code or Codex sessions on your
+  computer, it asks once whether to show them in Tasks, tagged with the agent and project. They are
+  read-only: the panel offers a **Copy resume command** button instead of a reply box. Turn each one on
+  or off any time under Settings → Sessions from other agents.
 - **Suggested:** work DuoTask noticed (new tasks, follow-ups) waiting for your **Do it** or **Dismiss**.
 
 ## Agent tools
@@ -77,6 +81,9 @@ doesn't appear), and click the checklist icon on the left rail.
 
 - **Reads outside its own data, read-only:** your chats in `$HERMES_HOME/state.db` (opened in SQLite
   read-only mode), and your Hermes routines in `$HERMES_HOME/cron/jobs.json` for the Scheduled tab.
+- **Other agents (only after you say yes):** reads Claude Code sessions in `~/.claude/projects` and
+  Codex sessions in `~/.codex/sessions`, read-only. Before you answer, it only checks whether those
+  folders exist and counts this week's files. It never changes, continues or runs those agents.
 - **Writes** only its own state, `$HERMES_HOME/plugin-data/duotask/state.json` (done marks, plan cards,
   your edits, the day chats, follow-ups; entries older than 120 days are pruned), and its settings in
   Desktop plugin storage.

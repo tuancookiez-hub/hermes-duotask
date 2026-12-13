@@ -27,6 +27,7 @@ if _NAME not in sys.modules:
 core = importlib.import_module(_NAME + ".duocore.tasks")
 store_module = importlib.import_module(_NAME + ".duocore.store")
 tools = importlib.import_module(_NAME + ".duocore.tools")
+sources = importlib.import_module(_NAME + ".duocore.sources")
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -61,17 +62,41 @@ def tasks(days: float = 7, limit: int = 80):
 
     def work(conn):
         state = store.read()
-        return {"tasks": store_module.merge(core.list_tasks(conn, days=days, limit=limit), state),
+        found = core.list_tasks(conn, days=days, limit=limit)
+        if sources.enabled(state):
+            found = sorted(found + sources.list_tasks(state, days, limit), key=lambda t: -t["updated_at"])
+        return {"tasks": store_module.merge(found, state),
                 "days": state["days"], "everything": state.get("everything"),
                 "proposals": [p for p in state["proposals"] if p["state"] == "pending"]}
 
     return _answer(work)
 
 
+@router.get("/sources")
+def list_sources():
+    """Other agents found on this computer, which ones are on, and which ones the user was asked about."""
+    def work(_):
+        state = store.read()
+        return {"sources": sources.detect(), "on": sources.enabled(state), "asked": state["asked"]}
+    return _answer(work, db=False)
+
+
+@router.post("/sources")
+def set_source(body: dict):
+    key = str(body.get("key") or "")
+    if key not in sources.SOURCES:
+        return {"ok": False, "error": "Unknown agent."}
+    def work(_):
+        state = store.set_source(key, bool(body.get("on")))
+        tools._notify("sources")
+        return {"on": sources.enabled(state), "asked": state["asked"]}
+    return _answer(work, db=False)
+
+
 @router.get("/task")
 def task(id: str):
     def work(conn):
-        found = core.task(conn, id)
+        found = sources.task(id) if sources.owner(id) else core.task(conn, id)
         if not found:
             return {"task": None, "missing": True}
         merged = store_module.merge([found], store.read())
@@ -160,7 +185,9 @@ def done(body: dict):
 
     def work(_):
         count = body.get("count")
-        if not isinstance(count, int) or count <= 0:
+        if (not isinstance(count, int) or count <= 0) and sources.owner(sid):
+            count = (sources.task(sid) or {}).get("message_count", 0)
+        elif not isinstance(count, int) or count <= 0:
             with closing(core.connect()) as conn:
                 row = conn.execute("select message_count from sessions where id = ?", (sid,)).fetchone()
             count = row["message_count"] if row else 0

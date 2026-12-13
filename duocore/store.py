@@ -63,7 +63,16 @@ class Store:
             if not isinstance(data.get(key), type(empty)):
                 data[key] = empty
         data.setdefault("everything", None)
+        for key in ("sources", "asked"):  # other agents the user turned on / was already asked about
+            data[key] = [str(k) for k in data.get(key) or [] if isinstance(k, str)]
         return data
+
+    def set_source(self, key: str, on: bool) -> dict:
+        """Turn another agent's sessions on or off. Either answer counts as asked, so DuoTask asks once."""
+        def fn(data):
+            data["sources"] = sorted(set(data["sources"]) | {key}) if on else [k for k in data["sources"] if k != key]
+            data["asked"] = sorted(set(data["asked"]) | {key})
+        return self._change(fn)
 
     def _write(self, data: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

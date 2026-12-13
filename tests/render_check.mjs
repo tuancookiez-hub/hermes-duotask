@@ -28,14 +28,14 @@ mod.default.register({
 const page = regs.find((r) => r.area === 'routes').render
 const atoms = mod.internals.atoms
 let failures = 0
-for (const [view, selected, mode, tab = 'all'] of [['tasks', null, 'overview', 'suggested'], ['tasks', null, 'overview', 'scheduled'], ['everything', null, 'overview'], ['tasks', null, 'overview'], ['files', null, 'overview'], ['everything', 'a', 'overview'], ['tasks', 'b', 'chat'], ['tasks', 'a', 'overview'], ['tasks', 'm', 'overview']]) {
+for (const [view, selected, mode, tab = 'all'] of [['tasks', null, 'overview', 'suggested'], ['tasks', null, 'overview', 'scheduled'], ['everything', null, 'overview'], ['tasks', null, 'overview'], ['files', null, 'overview'], ['everything', 'a', 'overview'], ['tasks', 'b', 'chat'], ['tasks', 'a', 'overview'], ['tasks', 'm', 'overview'], ['tasks', 'cc:x1', 'overview']]) {
   atoms.$view.set(view)
   atoms.$selected.set(selected)
   atoms.$mode.set(mode)
   atoms.$tab.set(tab)
   try {
     const html = renderToString(page())
-    if (process.env.DT_SHOTS) (await import('node:fs')).writeFileSync(`${process.env.DT_SHOTS}/${view}-${tab}-${selected || 'none'}-${mode}.html`, `<!doctype html><html class='dark'><head>${process.env.DT_HEAD || ''}<style>.h-full{height:100%}body{margin:0;height:820px}${mod.internals.css}</style></head><body>${html}</body></html>`)
+    if (process.env.DT_SHOTS) (await import('node:fs')).writeFileSync(`${process.env.DT_SHOTS}/${view}-${tab}-${String(selected || 'none').replace(/[^a-z0-9]/gi, '_')}-${mode}.html`, `<!doctype html><html class='dark'><head>${process.env.DT_HEAD || ''}<style>.h-full{height:100%}body{margin:0;height:820px}${mod.internals.css}</style></head><body>${html}</body></html>`)
     if (process.env.DT_SHOT && view === 'tasks' && selected === 'a') (await import('node:fs')).writeFileSync(process.env.DT_SHOT, `<html><head><style>.h-full{height:100%}body{margin:0;background:#1a1a1a;--ui-text-primary:#eee;--ui-text-secondary:#bbb;--ui-text-tertiary:#888;--ui-stroke-secondary:#333;--ui-accent:#6b8afd;--ui-bg-editor:#1a1a1a;--ui-green:#3fb950;--ui-yellow:#e3a008;font:13px system-ui;--window-controls-right:140px}${mod.internals.css}</style></head><body style='height:800px'>${html}</body></html>`)
     console.log(`ok   ${view}${selected ? ' + panel ' + selected + ' ' + mode : ''} (${html.length} chars)`)
   } catch (err) {

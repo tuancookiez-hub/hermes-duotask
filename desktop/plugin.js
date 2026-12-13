@@ -410,7 +410,7 @@ Then at most 3 emails that need me, one line each: "Email from <sender>: what th
 For each email that needs real action from me (not just reading), also call duotask_start with suggest true, a short title like "Reply to <sender> about <topic>" and a prompt that says what to do and quotes the sender, subject and date, so it waits in my Suggested tab as a task I can start or dismiss. Skip any email you already suggested (check duotask_list and the Suggested tab first).` : ''}
 Last line: "Start with" and the single most useful next step.
 Leave out tasks that are fine or only ready for review unless there are none that need me; the Tasks page lists them.
-For a stopped or quiet task with a clear next step, call duotask_followup (needs_ok true if it acts outside Hermes) without writing about it. If a task's card is out of date with what you read, fix it with duotask_update silently.`
+Tasks from other agents (from Claude Code or Codex) are read-only: include them like any task, with the agent's name, but never follow up on them. For a stopped or quiet Hermes task with a clear next step, call duotask_followup (needs_ok true if it acts outside Hermes) without writing about it. If a task's card is out of date with what you read, fix it with duotask_update silently.`
 }
 
 let opening = null
@@ -767,6 +767,10 @@ const CSS = `
 .dt-page .dt-ask{display:flex;align-items:center;gap:10px;padding:8px 10px 8px 14px;border:1px solid var(--dtp-line);border-radius:12px;background:var(--dtp-card)}
 .dt-askdot{width:7px;height:7px;border-radius:50%;background:var(--dtp-needs);flex:none}
 .dt-asktext{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dt-srctag{display:inline-block;margin-right:6px;padding:0 6px;border-radius:5px;border:1px solid var(--dtp-line);color:var(--dtp-text2);font-size:11px;line-height:16px}
+.dt-readonly{max-width:760px;margin:0 auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;border-radius:12px;border:1px dashed var(--dtp-line);color:var(--dtp-text3);position:relative;z-index:1;background:var(--ui-bg-editor,var(--dtp-field))}
+.dt-srcask{margin:0 12px 10px;align-items:flex-start}
+.dt-asktext.dt-wrap{white-space:normal;line-height:1.45}
 .dt-filegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;padding:4px 16px 16px}
 .dt-filegrid .dt-file{max-width:none}
 `
@@ -947,6 +951,64 @@ function Composer({ placeholder, onSend, children }) {
 
 /* ─── Left column ────────────────────────────────────────────────────────── */
 
+const AGENTS = { 'claude-code': 'Claude Code', codex: 'Codex' }
+
+function useSources() {
+  return useQuery({ queryKey: [...KEY, 'sources'], queryFn: () => rest('/sources'), refetchInterval: 120000, retry: 0 })
+}
+
+async function setSource(key, on) {
+  await rest('/sources', { method: 'POST', body: { key, on } })
+  refresh()
+}
+
+/** Asks once per agent found on this computer whether its sessions may show up in Tasks. */
+function SourcePrompt() {
+  const found = useSources().data
+  const next = (found?.sources || []).find((src) => src.recent > 0 && !(found.asked || []).includes(src.key))
+  if (!next) return null
+  return jsxs('div', {
+    className: 'dt-ask dt-srcask',
+    children: [
+      jsx('span', { className: 'dt-spark', children: icon('plug') }, 'i'),
+      jsxs('span', {
+        className: 'dt-asktext dt-wrap',
+        children: [
+          jsx('b', { children: `Show your ${next.label} sessions here?` }, 'b'),
+          ` DuoTask found ${next.recent} from this week on this computer. It only reads them (${next.where}); it never changes or continues them.`
+        ]
+      }, 't'),
+      jsx('button', { type: 'button', className: 'dt-btn dt-primary', onClick: () => setSource(next.key, true), children: 'Show them' }, 'y'),
+      jsx('button', { type: 'button', className: 'dt-btn', onClick: () => setSource(next.key, false), children: 'Not now' }, 'n')
+    ]
+  })
+}
+
+function AgentToggles() {
+  const found = useSources().data
+  const list = found?.sources || []
+  if (!list.length) return null
+  return jsxs('div', {
+    className: 'dt-setrow dt-setcol',
+    children: [
+      jsx('span', { className: 'dt-setlabel', children: 'Sessions from other agents (read-only)' }, 'l'),
+      ...list.map((src) => {
+        const on = (found.on || []).includes(src.key)
+        return jsxs('label', {
+          className: 'dt-setrow',
+          title: `Reads ${src.where}`,
+          children: [
+            jsx('span', { className: 'dt-setlabel', children: `${src.label}${src.recent ? ` · ${src.recent} this week` : ''}` }),
+            Switch
+              ? jsx(Switch, { checked: on, onCheckedChange: (value) => setSource(src.key, value) })
+              : jsx('input', { type: 'checkbox', checked: on, onChange: (e) => setSource(src.key, e.target.checked) })
+          ]
+        }, src.key)
+      })
+    ]
+  })
+}
+
 function Settings() {
   const s = useValue($settings)
   const toggle = (key, label) =>
@@ -970,6 +1032,7 @@ function Settings() {
           })
         : null,
       toggle('inbox', 'Check my email in the brief'),
+      jsx(AgentToggles, {}),
       toggle('follow', 'Send safe follow-ups by itself'),
       toggle('ai', 'AI plan cards'),
       toggle('notify', 'Notify me when work comes back'),
@@ -1272,7 +1335,11 @@ function Row({ row, selected }) {
       jsx('div', { className: 'dt-age', children: planning ? jsx(Spin, {}) : ago(row.task.updated_at) }),
       jsxs('div', {
         className: 'dt-sub',
-        children: [jsx('span', { className: `dt-st dt-st-${row.status}`, children: row.status === 'waiting' && row.task.waiting_on ? `Waiting on ${row.task.waiting_on}` : LABEL[row.status] }), row.line && row.status !== 'waiting' ? ` · ${row.line}` : '']
+        children: [
+          AGENTS[row.task.source] ? jsx('span', { className: 'dt-srctag', title: row.task.cwd || '', children: [AGENTS[row.task.source], row.task.project].filter(Boolean).join(' · ') }, 'a') : null,
+          jsx('span', { className: `dt-st dt-st-${row.status}`, children: row.status === 'waiting' && row.task.waiting_on ? `Waiting on ${row.task.waiting_on}` : LABEL[row.status] }, 's'),
+          row.line && row.status !== 'waiting' ? ` · ${row.line}` : ''
+        ]
       }),
       row.card.next && row.status !== 'done' ? jsx('div', { className: 'dt-next', children: `Next: ${row.card.next}` }) : null,
       jsx(Files, { paths: row.task.files })
@@ -1447,6 +1514,7 @@ function TaskList({ all, groups, data, byId, loading, error, backend }) {
         ? jsxs('div', { className: 'dt-field', children: [icon('search'), jsx('input', { autoFocus: true, value: query, placeholder: 'Search tasks', onChange: (e) => $query.set(e.target.value) })] })
         : null,
       tab === 'all' ? jsx(AddTask, {}) : null,
+      tab === 'all' ? jsx(SourcePrompt, {}) : null,
       backend === false
         ? jsxs('div', { className: 'dt-note', children: ['Turn on the DuoTask plugin with ', jsx('code', { children: 'hermes plugins enable duotask' }), ' and restart the gateway.'] })
         : null,
@@ -1496,7 +1564,9 @@ function Overview({ row }) {
           '·',
           jsx('span', { children: `Updated ${agoLong(row.task.updated_at)}` }),
           '·',
-          jsxs('button', { type: 'button', className: 'dt-openlink', title: 'Open this chat in Hermes', onClick: () => openChat(row.task.id), children: [icon('link-external'), 'Open chat'] }),
+          AGENTS[row.task.source]
+            ? jsx(CopyResume, { row })
+            : jsxs('button', { type: 'button', className: 'dt-openlink', title: 'Open this chat in Hermes', onClick: () => openChat(row.task.id), children: [icon('link-external'), 'Open chat'] }),
           row.task.cwd ? jsxs(Fragment, { children: ['·', jsx('span', { title: row.task.cwd, children: fileName(row.task.cwd) })] }) : null
         ]
       }),
@@ -1589,6 +1659,21 @@ function Scroller({ children, stick, reset, follow }) {
   })
 }
 
+function CopyResume({ row }) {
+  const [copied, setCopied] = useState(false)
+  return jsxs('button', {
+    type: 'button',
+    className: 'dt-openlink',
+    title: `${row.task.resume}\nRun it in ${row.task.cwd || 'the project folder'} to continue in ${AGENTS[row.task.source]}`,
+    onClick: async () => {
+      await navigator.clipboard?.writeText(row.task.resume)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    },
+    children: [icon(copied ? 'check' : 'copy'), copied ? 'Copied' : `Copy ${AGENTS[row.task.source]} resume command`]
+  })
+}
+
 function ModeToggle({ row, mode }) {
   const chat = mode === 'chat'
   return jsxs('button', {
@@ -1624,7 +1709,7 @@ function TaskPanel({ row, index, total, onStep, narrow }) {
           index >= 0 ? jsx('span', { className: 'dt-count', children: `${index + 1} of ${total}` }) : null,
           jsx(IconButton, { name: 'chevron-left', tip: 'Previous task (k)', disabled: index <= 0, onClick: () => onStep(-1) }),
           jsx(IconButton, { name: 'chevron-right', tip: 'Next task (j)', disabled: index < 0 || index >= total - 1, onClick: () => onStep(1) }),
-          jsx(IconButton, { name: 'link-external', tip: 'Open in Hermes', onClick: () => openChat(row.task.id) }),
+          AGENTS[row.task.source] ? null : jsx(IconButton, { name: 'link-external', tip: 'Open in Hermes', onClick: () => openChat(row.task.id) }),
           jsx(IconButton, { name: row.status === 'done' ? 'issue-reopened' : 'check', tip: row.status === 'done' ? 'Reopen' : 'Mark as done', on: row.status === 'done', onClick: () => toggleDone(row.task) })
         ]
       }),
@@ -1634,11 +1719,19 @@ function TaskPanel({ row, index, total, onStep, narrow }) {
         follow: `${row.task.revision}:${(streamed || '').length}`,
         children: mode === 'chat' ? jsx(ChatView, { row }) : jsx(Overview, { row })
       }),
-      jsx(Composer, {
-        placeholder: 'Reply to task',
-        onSend: (text) => reply(row.task, text),
-        children: jsx('div', { className: 'dt-modes', children: jsx(ModeToggle, { row, mode }) })
-      }, row.task.id)
+      AGENTS[row.task.source]
+        ? jsxs('div', {
+            className: 'dt-compose',
+            children: [
+              jsx('div', { className: 'dt-modes', children: jsx(ModeToggle, { row, mode }) }, 'm'),
+              jsxs('div', { className: 'dt-readonly', children: [icon('lock'), `Read-only. Continue this in ${AGENTS[row.task.source]}: `, jsx(CopyResume, { row }, 'c')] }, 'r')
+            ]
+          }, row.task.id)
+        : jsx(Composer, {
+            placeholder: 'Reply to task',
+            onSend: (text) => reply(row.task, text),
+            children: jsx('div', { className: 'dt-modes', children: jsx(ModeToggle, { row, mode }) })
+          }, row.task.id)
     ]
   })
 }
