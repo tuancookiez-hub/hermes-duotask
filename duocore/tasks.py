@@ -100,6 +100,11 @@ def summarize(conn, s, now: float) -> dict:
     failed = bool(last) and last["display_kind"] == "failed_turn"
     fresh = now - updated < FRESH_S
     reply_text = text_of(reply["content"]) if reply else ""
+    ask_rows = conn.execute(
+        "select content from messages where session_id = ? and role = 'user' and display_kind is null "
+        "and coalesce(active, 1) = 1 order by id desc limit 10",
+        (s["id"],),
+    ).fetchall()
     state = (
         "working" if not final and not failed and fresh
         else "stopped" if not final
@@ -123,6 +128,7 @@ def summarize(conn, s, now: float) -> dict:
         "first_ask": clip(text_of(first["content"]) if first else "", 600),
         "last_ask": clip(text_of(user["content"]) if user else "", 600),
         "last_reply": clip(reply_text),
+        "asks": [clip(text_of(r["content"]), 200) for r in reversed(ask_rows) if text_of(r["content"])],
         "files": files(reply_text),
     }
 
@@ -154,3 +160,69 @@ def task(conn, session_id: str, now: float | None = None) -> dict | None:
     if s is None:
         return None
     return {**summarize(conn, s, now or time.time()), "steps": steps(conn, session_id)}
+
+
+def _skip(s) -> bool:
+    return (s["source"] or "") in SKIP_SOURCES or bool(s["hidden"]) or bool(s["archived"])
+
+
+def feed(conn, everything: set[str], since: float, until: float, limit: int = 120) -> list[dict]:
+    """The Everything stream between two times, oldest first.
+
+    Items: ``me`` / ``duo`` (the DuoTask chats' own turns), ``update`` (another chat's final reply) and
+    ``started`` (a chat began). Tool chatter, hidden setup prompts and machinery chats are left out.
+    """
+    rows = conn.execute(
+        "select m.id, m.session_id, m.role, m.content, m.display_kind, m.finish_reason, m.timestamp, "
+        "s.title, s.source, s.hidden, s.archived, s.cwd from messages m join sessions s on s.id = m.session_id "
+        "where m.timestamp >= ? and m.timestamp < ? and coalesce(m.active, 1) = 1 and m.role in ('user', 'assistant') "
+        "order by m.timestamp desc limit ?",
+        (since, until, limit * 6),
+    ).fetchall()
+    items = []
+    for r in rows:
+        if _skip(r) or (r["display_kind"] or None) in QUIET_KINDS or r["display_kind"] == "failed_turn":
+            continue
+        text = text_of(r["content"])
+        if not text:
+            continue
+        mine = r["session_id"] in everything
+        if r["role"] == "user":
+            if mine:
+                items.append({"kind": "me", "id": f"m{r['id']}", "at": r["timestamp"], "text": clip(text, 4000), "session": r["session_id"]})
+            continue
+        if r["finish_reason"] != "stop":
+            continue
+        base = {"id": f"m{r['id']}", "at": r["timestamp"], "text": clip(text, 6000), "files": files(text)}
+        items.append({**base, "kind": "duo", "session": r["session_id"]} if mine
+                     else {**base, "kind": "update", "task": r["session_id"], "title": r["title"] or ""})
+    started = conn.execute(
+        "select * from sessions where started_at >= ? and started_at < ? and coalesce(message_count, 0) > 0 "
+        "order by started_at desc limit ?",
+        (since, until, limit),
+    ).fetchall()
+    for s in started:
+        if not _skip(s) and s["id"] not in everything:
+            items.append({"kind": "started", "id": f"s{s['id']}", "at": s["started_at"], "task": s["id"],
+                          "title": s["title"] or "", "cwd": s["cwd"]})
+    items.sort(key=lambda i: i["at"])
+    return items[-limit:]
+
+
+def made_files(conn, since: float, limit: int = 120) -> list[dict]:
+    """Every file an agent handed over (a MEDIA: line in a final reply), newest first, one row per path."""
+    rows = conn.execute(
+        "select m.session_id, m.content, m.timestamp, s.title, s.source, s.hidden, s.archived from messages m "
+        "join sessions s on s.id = m.session_id where m.role = 'assistant' and m.timestamp >= ? "
+        "and m.content like '%MEDIA:%' order by m.timestamp desc limit 600",
+        (since,),
+    ).fetchall()
+    seen, out = set(), []
+    for r in rows:
+        if _skip(r):
+            continue
+        for path in files(text_of(r["content"])):
+            if path not in seen:
+                seen.add(path)
+                out.append({"path": path, "task": r["session_id"], "title": r["title"] or "", "at": r["timestamp"]})
+    return out[:limit]

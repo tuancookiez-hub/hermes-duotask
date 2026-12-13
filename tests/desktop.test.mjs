@@ -6,62 +6,86 @@ import { test } from 'node:test'
 register('./desktop_stubs.mjs', import.meta.url)
 const { app } = await import('./desktop_sdk_stub.mjs')
 const mod = await import('../desktop/plugin.js')
-const { statusOf, lineOf, titleOf, parseCard, firstSentence, fileKind } = mod.internals
+const { statusOf, rowOf, parseCard, firstSentence, fileKind, groupFeed, briefDue, todayKey, bodyOf, filterRows, orderRows } = mod.internals
 
-const live = (extra = {}) => ({ ai: {}, pending: {}, busy: {}, working: {}, ...extra })
-const task = (extra = {}) => ({ id: 'a', state: 'review', revision: '4:1', message_count: 4, last_reply: 'All done. Tests pass.', ...extra })
+const live = (extra = {}) => ({ live: {}, pending: {}, ...extra })
+const task = (extra = {}) => ({ id: 'a', state: 'review', status: 'review', revision: '4:1', message_count: 4, last_reply: 'All done. Tests pass.', asks: [], ...extra })
 
-test('a done mark beats every live signal', () => {
-  assert.equal(statusOf(task({ done: true }), live({ busy: { a: true }, pending: { a: 'approval' } })), 'done')
-})
-
-test('live busy and a waiting approval beat the stored transcript', () => {
-  assert.equal(statusOf(task(), live({ busy: { a: true } })), 'working')
-  assert.equal(statusOf(task(), live({ working: { a: true } })), 'working')
+test('done beats every live signal; live beats the transcript', () => {
+  assert.equal(statusOf(task({ status: 'done' }), live({ live: { a: 'working' } })), 'done')
+  assert.equal(statusOf(task(), live({ live: { a: 'streaming' } })), 'working')
+  assert.equal(statusOf(task(), live({ live: { a: 'waiting' } })), 'needs_input')
   assert.equal(statusOf(task(), live({ pending: { a: 'clarify' } })), 'needs_input')
+  assert.equal(statusOf(task({ status: 'waiting' }), live({ live: { a: 'idle' } })), 'waiting')
 })
 
-test('the AI card decides needs-input only for the revision it read', () => {
-  assert.equal(statusOf(task(), live({ ai: { a: { rev: '4:1', needs: true } } })), 'needs_input')
-  assert.equal(statusOf(task(), live({ ai: { a: { rev: 'old', needs: true } } })), 'review')
-  assert.equal(statusOf(task({ state: 'stopped' }), live({ ai: { a: { rev: '4:1', needs: true } } })), 'stopped')
-})
-
-test('rows read well without AI', () => {
-  assert.equal(titleOf(task({ title: '' , first_ask: 'Please plan the launch of the new site.' }), null), 'Please plan the launch of the new site.')
-  assert.equal(lineOf(task({ last_reply: '## Done\n\nThe **site** is live now. More text follows here.' }), 'review', null), 'Done The site is live now.')
-  assert.equal(lineOf(task({ activity: 'terminal command running' }), 'working', null), 'terminal command running')
-  assert.equal(lineOf(task({ last_reply: 'Plan written.\n\nShould I start on the build now?' }), 'needs_input', null), 'Should I start on the build now?')
+test('cards prefer your edits, then the plan, then the chat', () => {
+  const plan = { title: 'Ship the site', steps: [{ name: 'Build', done: true }, { name: 'Deploy', done: false }], line: 'Ready to deploy.', summary: 's' }
+  assert.equal(rowOf(task({ title: 'chat', plan, plan_fresh: true }), live()).title, 'Ship the site')
+  assert.equal(rowOf(task({ title: 'chat', plan, plan_fresh: true, edit: { title: 'Mine' } }), live()).title, 'Mine')
+  const row = rowOf(task({ plan, plan_fresh: true }), live())
+  assert.equal(row.card.next, 'Deploy')
+  assert.equal(row.line, 'Ready to deploy.')
+  assert.equal(rowOf(task({ status: 'waiting', waiting_on: 'Apple' }), live()).line, 'Waiting on Apple')
+  assert.equal(rowOf(task({ title: '', first_ask: 'Please plan the launch of the new site.' }), live()).title, 'Please plan the launch of the new site.')
 })
 
 test('model replies become cards, and junk does not', () => {
-  assert.deepEqual(parseCard('```json\n{"title":"Plan the launch.","needs":false,"line":"Your plan is ready.","summary":"A launch plan."}\n```'), {
-    title: 'Plan the launch',
-    needs: false,
-    line: 'Your plan is ready.',
-    summary: 'A launch plan.'
-  })
+  const card = parseCard('```json\n{"title":"Plan the launch.","needs":false,"steps":[{"name":"Draft","done":true}]}\n```')
+  assert.equal(card.title, 'Plan the launch')
+  assert.equal(card.steps[0].name, 'Draft')
   assert.equal(parseCard('sorry, no'), null)
-  assert.equal(parseCard('{"title": '), null)
+  assert.equal(parseCard('{"needs": true}'), null)
+})
+
+test('the feed groups runs of one task under one header, with time separators', () => {
+  const t0 = new Date(2026, 11, 13, 9, 0).getTime() / 1000
+  const blocks = groupFeed([
+    { kind: 'me', id: '1', at: t0, text: 'hi' },
+    { kind: 'update', id: '2', at: t0 + 60, task: 'a', title: 'A', text: 'x' },
+    { kind: 'update', id: '3', at: t0 + 120, task: 'a', title: 'A', text: 'y' },
+    { kind: 'update', id: '4', at: t0 + 180, task: 'b', title: 'B', text: 'z' },
+    { kind: 'duo', id: '5', at: t0 + 4 * 3600, text: 'later' }
+  ])
+  assert.deepEqual(blocks.map((b) => b.kind), ['sep', 'me', 'thread', 'thread', 'sep', 'duo'])
+  assert.equal(blocks[2].items.length, 2)
+})
+
+test('the brief is due once a day, after its time', () => {
+  const at9 = new Date(2026, 11, 13, 9, 0)
+  const at7 = new Date(2026, 11, 13, 7, 59)
+  assert.equal(briefDue('08:00', '', at9), true)
+  assert.equal(briefDue('08:00', '', at7), false)
+  assert.equal(briefDue('08:00', todayKey(at9), at9), false)
+  assert.equal(todayKey(at9), '2026-12-13')
+})
+
+test('tabs and sections', () => {
+  const rows = ['needs_input', 'review', 'done', 'working'].map((status, i) => ({ status, title: 't' + i, line: '', task: { title: '' } }))
+  assert.deepEqual(orderRows(filterRows(rows, 'all', ''), 'all').map((r) => r.status), ['needs_input', 'working', 'review'])
+  assert.deepEqual(filterRows(rows, 'done', '').map((r) => r.status), ['done'])
 })
 
 test('helpers', () => {
   assert.equal(firstSentence('Short.'), 'Short.')
   assert.equal(fileKind('C:/x/deck.pptx'), 'Slides')
-  assert.equal(fileKind('/tmp/a.PNG'), 'Image')
+  assert.equal(bodyOf('Here.\nMEDIA:C:/a.png'), 'Here.')
 })
 
-test('registers a page, a rail button and a palette command', () => {
+test('registers a page, a rail button, palette commands, events and the brief timer', () => {
   const regs = []
+  const timers = []
   const ctx = {
     storage: { get: (_k, f) => f, set: () => {} },
     onEvent: (type, fn) => { app.events[type] = fn },
     registerMany: (list) => regs.push(...list),
+    setTimeout: (fn, ms) => timers.push(ms),
+    setInterval: (fn, ms) => timers.push(ms),
     rest: async () => ({ ok: true })
   }
   mod.default.register(ctx)
-  assert.deepEqual(regs.map((r) => r.area).sort(), ['palette', 'routes', 'sidebar.nav'])
-  assert.equal(regs.find((r) => r.area === 'sidebar.nav').data.path, '/duotask')
+  assert.deepEqual(regs.map((r) => r.area).sort(), ['palette', 'palette', 'routes', 'sidebar.nav'])
+  assert.deepEqual(timers, [5000, 60000])
   for (const name of ['approval.request', 'clarify.request', 'message.start', 'message.delta', 'message.complete', 'plugin.duotask.changed']) {
     assert.equal(typeof app.events[name], 'function', name)
   }

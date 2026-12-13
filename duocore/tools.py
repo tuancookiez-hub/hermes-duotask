@@ -20,7 +20,8 @@ logger = logging.getLogger(__name__)
 TOOLSET = "duotask"
 store = Store()
 
-LABEL = {"working": "Working", "needs_input": "Needs input", "review": "Ready for review", "stopped": "Stopped", "done": "Done"}
+LABEL = {"working": "Working", "needs_input": "Needs input", "review": "Ready for review", "stopped": "Stopped",
+         "done": "Done", "waiting": "Waiting on someone", "snoozed": "Snoozed"}
 
 
 def _notify(action: str) -> None:
@@ -61,7 +62,7 @@ def duotask_list(args: dict, **_: Any) -> str:
     except Exception as exc:
         return _fail(exc)
     if want == "open":
-        rows = [r for r in rows if r["status"] != "done"]
+        rows = [r for r in rows if r["status"] not in ("done", "snoozed")]
     elif want != "all":
         rows = [r for r in rows if r["status"] == want]
     counts: dict[str, int] = {}
@@ -75,8 +76,14 @@ def duotask_list(args: dict, **_: Any) -> str:
         "tasks": [
             {
                 "id": r["id"],
-                "title": r["title"] or _first(r["first_ask"], 80),
+                "title": (r["edit"] or {}).get("title") or (r["plan"] or {}).get("title") or r["title"] or _first(r["first_ask"], 80),
                 "status": LABEL[r["status"]],
+                "waiting_on": r["waiting_on"] or None,
+                "goal": (r["plan"] or {}).get("goal") or None,
+                "where_it_is": (r["plan"] or {}).get("line") or None,
+                "next_step": (r["edit"] or {}).get("next_step") or next(
+                    (st["name"] for st in (r["plan"] or {}).get("steps", []) if not st["done"]), None),
+                "note": (r["edit"] or {}).get("note") or None,
                 "updated": _ago(r["updated_at"]),
                 "doing_now": r["activity"] or None,
                 "asked": _first(r["last_ask"] or r["first_ask"]),
@@ -137,7 +144,69 @@ def duotask_mark_done(args: dict, **_: Any) -> str:
     return json.dumps({"ok": True, "id": sid, "title": found["title"], "done": done})
 
 
-HANDLERS = {"duotask_list": duotask_list, "duotask_read": duotask_read, "duotask_mark_done": duotask_mark_done}
+def _known(sid: str) -> dict | None:
+    with closing(tasks.connect()) as conn:
+        return tasks.task(conn, sid)
+
+
+def duotask_update(args: dict, **_: Any) -> str:
+    args = args or {}
+    sid = str(args.get("id") or "").strip()
+    if not sid:
+        return json.dumps({"ok": False, "error": "Give the task id from duotask_list."})
+    try:
+        found = _known(sid)
+    except Exception as exc:
+        return _fail(exc)
+    if not found:
+        return json.dumps({"ok": False, "error": "No chat with that id."})
+    change = {k: args[k] for k in ("title", "waiting_on", "next_step", "note") if k in args}
+    if "snooze_days" in args:
+        days = float(args.get("snooze_days") or 0)
+        change["snooze_until"] = time.time() + days * 86400 if days > 0 else None
+    if not change:
+        return json.dumps({"ok": False, "error": "Nothing to change."})
+    saved = store.edit(sid, change)["edits"].get(sid) or {}
+    _notify("updated")
+    return json.dumps({"ok": True, "id": sid, "title": found["title"], "now": {k: v for k, v in saved.items() if k != "at"}})
+
+
+def duotask_followup(args: dict, **_: Any) -> str:
+    args = args or {}
+    sid = str(args.get("id") or "").strip()
+    message = str(args.get("message") or "").strip()
+    if not sid or not message:
+        return json.dumps({"ok": False, "error": "Give the task id and the message to send into it."})
+    try:
+        found = _known(sid)
+    except Exception as exc:
+        return _fail(exc)
+    if not found:
+        return json.dumps({"ok": False, "error": "No chat with that id."})
+    proposal = store.propose(sid, message, reason=str(args.get("reason") or ""), needs_ok=bool(args.get("needs_ok", False)))
+    _notify("proposal")
+    return json.dumps({
+        "ok": True,
+        "title": found["title"],
+        "waits_for_user": proposal["needs_ok"],
+        "said": "Waiting for the user's Do it in DuoTask." if proposal["needs_ok"]
+        else "DuoTask will send it into that chat within a minute, if the user allows safe follow-ups.",
+    })
+
+
+def duotask_start(args: dict, **_: Any) -> str:
+    args = args or {}
+    prompt = str(args.get("prompt") or "").strip()
+    if not prompt:
+        return json.dumps({"ok": False, "error": "Say what the new task should do."})
+    proposal = store.propose("", prompt, reason=str(args.get("title") or ""), needs_ok=False, kind="new")
+    _notify("proposal")
+    return json.dumps({"ok": True, "said": "DuoTask will start it as its own chat within a minute; it shows up in Tasks.",
+                       "pid": proposal["pid"]})
+
+
+HANDLERS = {"duotask_start": duotask_start, "duotask_list": duotask_list, "duotask_read": duotask_read, "duotask_mark_done": duotask_mark_done,
+            "duotask_update": duotask_update, "duotask_followup": duotask_followup}
 
 SCHEMAS = {
     "duotask_list": {
@@ -170,6 +239,60 @@ SCHEMAS = {
                 "steps": {"type": "integer", "description": "How many recent steps to return. Default 12, max 40.", "minimum": 1, "maximum": 40},
             },
             "required": ["id"],
+        },
+    },
+    "duotask_update": {
+        "name": "duotask_update",
+        "description": (
+            "Change a task's card when the user tells you something about it: rename it, set what it is waiting on "
+            "(someone else: 'Apple Developer Support'), set the next step, add a note, or snooze it for some days. "
+            "Pass an empty string to clear a field. Does not touch the chat itself."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "Task id from duotask_list."},
+                "title": {"type": "string"},
+                "waiting_on": {"type": "string", "description": "Who or what it waits on, other than the user."},
+                "next_step": {"type": "string"},
+                "note": {"type": "string"},
+                "snooze_days": {"type": "number", "description": "Hide it from open tasks for this many days; 0 to wake it."},
+            },
+            "required": ["id"],
+        },
+    },
+    "duotask_followup": {
+        "name": "duotask_followup",
+        "description": (
+            "Propose a message to send into another task's chat to move it along (a stopped task, a quiet one, a "
+            "next step). Set needs_ok=true when the follow-up would act outside Hermes: send or reply to email, "
+            "post, pay, buy, sign, delete, deploy, push. Those wait for the user's Do it button; DuoTask also "
+            "forces them by keyword. Safe ones (re-run a check, continue a draft, retry a build) go out by themselves."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "Task id from duotask_list."},
+                "message": {"type": "string", "description": "What to send into that chat, written as the user would."},
+                "reason": {"type": "string", "description": "One line on why, shown to the user."},
+                "needs_ok": {"type": "boolean", "description": "true when it acts outside Hermes (see above)."},
+            },
+            "required": ["id", "message"],
+        },
+    },
+    "duotask_start": {
+        "name": "duotask_start",
+        "description": (
+            "Start new work as its own task (a separate Hermes chat that gets on with it), instead of doing it in the "
+            "Everything chat. Use it whenever the user asks for something that takes more than a quick answer."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "The full request for the new chat, written as the user would."},
+                "title": {"type": "string", "description": "Short task name, 3 to 9 words."},
+            },
+            "required": ["prompt"],
         },
     },
     "duotask_mark_done": {

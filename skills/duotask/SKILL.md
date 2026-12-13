@@ -1,31 +1,40 @@
 ---
 name: duotask
-description: "Use when the user asks what's ongoing, what needs them, for a summary of their chats or tasks, or to mark a task done. DuoTask's task tools."
+description: "Use when the user asks what's ongoing, what needs them, for a summary or brief of their chats or tasks, or to update, follow up on or mark a task done."
 ---
 
 # DuoTask
 
-DuoTask turns the user's recent Hermes chats into a shared task list. You can see it with three tools:
+DuoTask turns the user's recent Hermes chats into a shared task list, with an Everything feed (one
+DuoTask chat per day, opened by a morning brief). Tools:
 
-- `duotask_list` — every recent chat as a task with a status: Working, Needs input, Ready for review,
-  Stopped, Done. `status: "open"` (default) leaves out done ones; `days` widens the window.
-- `duotask_read` — one task's conversation, by id.
-- `duotask_mark_done` — tick a task off, or reopen it with `done: false`.
+- `duotask_list`: every recent chat as a task with a status (Working, Needs input, Ready for review,
+  Waiting on someone, Stopped, Snoozed, Done), plus its goal, where it is, next step and note.
+  `status: "open"` (default) leaves out done and snoozed ones; `days` widens the window.
+- `duotask_read`: one task's conversation, by id.
+- `duotask_update`: change a task's card: title, waiting_on (someone other than the user), next_step,
+  note, snooze_days. Use it when the user tells you something about a task ("Apple replied, they need
+  my D-U-N-S number").
+- `duotask_followup`: propose a message to send into a task's chat to move it along. Set `needs_ok`
+  for anything that acts outside Hermes (send or reply to email, post, pay, buy, sign, delete, deploy,
+  push); those wait for the user's Do it button. Safe ones (retry a build, continue a draft, re-run a
+  check) go out by themselves.
+- `duotask_start`: start new work as its own task chat. In the DuoTask chat, use it for any request
+  that needs more than a quick answer, instead of doing the work there.
+- `duotask_mark_done`: tick a task off, or reopen it.
 
 ## How to answer
 
-- "What's ongoing?" / "What needs me?": call `duotask_list`, then lead with what needs the user
-  (Needs input first, then Ready for review), then what is working, then stopped. One line per
-  task: its title and what it needs or what is ready, in plain words. Skip ids in the answer.
-- A summary of the day or week: group by theme, say what got done and what is waiting. Read a
-  task with `duotask_read` only when the list's latest reply is not enough.
-- Stopped tasks: say the last turn did not finish, and offer to look at what it was doing.
-- Working is a guess from the transcript; say "looks like it is still working", not "is running".
+- Lead with what needs the user (Needs input), then Ready for review, then Working / Waiting / Stopped.
+  One line per task: its title and what it needs or what is ready, in plain words.
+- In the DuoTask chat, write every task name as a link: `[task title](#duotask:TASK_ID)`.
+- Summaries and briefs: group by theme, say what got done and what is waiting. Read a task with
+  `duotask_read` only when the list's fields are not enough.
+- Working is a guess when the chat is not open; say "looks like it is still working".
 
 ## Rules
 
 - Only the user decides a task is done. Call `duotask_mark_done` only when they ask, or after you
-  suggest it and they say yes. Suggesting "this looks finished, tick it off?" is fine.
-- These tools never message other chats. To continue a task, tell the user to reply to it from the
-  DuoTask page or open the chat.
+  suggest it and they say yes.
+- Never send anything that acts outside Hermes without `needs_ok: true`.
 - Never invent progress that is not in the chats.

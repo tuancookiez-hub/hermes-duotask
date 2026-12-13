@@ -2,7 +2,7 @@
 
 Every answer is HTTP 200 JSON, ``{"ok": true, ...}`` or ``{"ok": false, "error": ...}``. Handlers are plain
 ``def`` so FastAPI runs them in its threadpool, off the event loop. state.db is opened read-only; the
-only writes are DuoTask's own done list and Everything-chat id.
+only writes go to DuoTask's own state file (done marks, plans, edits, day chats, follow-ups).
 """
 
 import importlib
@@ -43,16 +43,14 @@ def _answer(work, db=True):
         return {"ok": False, "error": "Your chats could not be read."}
 
 
-def _everything(conn, state):
-    """The Everything chat: the saved id, else the newest chat titled DuoTask."""
-    sid = state.get("everything")
-    if sid and conn.execute("select 1 from sessions where id = ?", (sid,)).fetchone():
-        return sid
-    row = conn.execute(
-        "select id from sessions where title = ? and coalesce(archived, 0) = 0 order by started_at desc limit 1",
-        (store_module.EVERYTHING_TITLE,),
-    ).fetchone()
-    return row["id"] if row else sid
+def _everything_ids(conn, state) -> set[str]:
+    ids = {sid for sid in (state.get("days") or {}).values() if sid}
+    if state.get("everything"):
+        ids.add(state["everything"])
+    for row in conn.execute("select id from sessions where title like ? and coalesce(archived, 0) = 0",
+                            (store_module.EVERYTHING_TITLE + "%",)):
+        ids.add(row["id"])
+    return ids
 
 
 @router.get("/tasks")
@@ -63,7 +61,8 @@ def tasks(days: float = 7, limit: int = 80):
     def work(conn):
         state = store.read()
         return {"tasks": store_module.merge(core.list_tasks(conn, days=days, limit=limit), state),
-                "everything": _everything(conn, state)}
+                "days": state["days"], "everything": state.get("everything"),
+                "proposals": [p for p in state["proposals"] if p["state"] == "pending"]}
 
     return _answer(work)
 
@@ -80,6 +79,30 @@ def task(id: str):
     return _answer(work)
 
 
+@router.get("/feed")
+def feed(before: float = 0, days: float = 3, limit: int = 150):
+    until = before or time.time() + 60
+    since = until - min(max(days, 0.5), 30) * 86400
+
+    def work(conn):
+        state = store.read()
+        mine = _everything_ids(conn, state)
+        items = core.feed(conn, mine, since, until, limit=min(max(limit, 10), 400))
+        settled = [p for p in state["proposals"]
+                   if p["state"] in ("sent", "auto") and p.get("kind", "followup") == "followup" and since <= p.get("settled_at", 0) < until]
+        items += [{"kind": "followup", "id": "p" + p["pid"], "at": p["settled_at"], "task": p["task"],
+                   "text": p["message"], "reason": p["reason"], "auto": p["state"] == "auto"} for p in settled]
+        items.sort(key=lambda i: i["at"])
+        return {"items": items, "since": since, "until": until, "everything": sorted(mine)}
+
+    return _answer(work)
+
+
+@router.get("/files")
+def files(days: float = 30):
+    return _answer(lambda conn: {"files": core.made_files(conn, time.time() - min(max(days, 1), 365) * 86400)})
+
+
 @router.post("/done")
 def done(body: dict):
     sid = str(body.get("id") or "")
@@ -94,6 +117,38 @@ def done(body: dict):
     return _answer(work, db=False)
 
 
+@router.post("/plan")
+def plan(body: dict):
+    sid, rev, card = str(body.get("id") or ""), str(body.get("rev") or ""), body.get("plan")
+    if not sid or not isinstance(card, dict):
+        return {"ok": False, "error": "No task id or plan."}
+    return _answer(lambda _: {"plan": store.set_plan(sid, rev, card)["plans"][sid]}, db=False)
+
+
+@router.post("/edit")
+def edit(body: dict):
+    sid = str(body.get("id") or "")
+    if not sid:
+        return {"ok": False, "error": "No task id."}
+    return _answer(lambda _: {"edit": store.edit(sid, body.get("change") or {})["edits"].get(sid)}, db=False)
+
+
+@router.post("/day")
+def day(body: dict):
+    date, sid = str(body.get("date") or ""), str(body.get("id") or "")
+    if not date or not sid:
+        return {"ok": False, "error": "No date or chat id."}
+    return _answer(lambda _: {"days": store.set_day(date, sid)["days"]}, db=False)
+
+
 @router.post("/everything")
 def everything(body: dict):
     return _answer(lambda _: {"everything": store.set_everything(str(body.get("id") or "") or None)["everything"]}, db=False)
+
+
+@router.post("/proposal")
+def proposal(body: dict):
+    pid, state = str(body.get("pid") or ""), str(body.get("state") or "")
+    if state not in ("sent", "auto", "dismissed", "failed"):
+        return {"ok": False, "error": "Unknown state."}
+    return _answer(lambda _: {"proposal": store.settle(pid, state)}, db=False)

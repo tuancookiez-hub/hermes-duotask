@@ -1,0 +1,110 @@
+"""Feed, plan cards, edits and follow-ups, against a throwaway HERMES_HOME; never imports Hermes."""
+
+import json
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from duocore import store as store_module  # noqa: E402
+from duocore import tasks, tools  # noqa: E402
+
+SCHEMA = """
+create table sessions (id text primary key, source text, title text, started_at real, ended_at real,
+  end_reason text, last_activity_at real, last_activity_description text, message_count int, cwd text,
+  model text, profile_name text, hidden int default 0, archived int default 0);
+create table messages (id integer primary key autoincrement, session_id text, role text, content text,
+  tool_name text, display_kind text, finish_reason text, timestamp real, active int default 1);
+"""
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.executescript(SCHEMA)
+    at = time.time() - 600
+    rows = {
+        "task": ("Ship the site", "local", [("user", "ship it", None, None), ("assistant", "", None, "tool_calls"),
+                                           ("tool", "{}", None, None), ("assistant", "Shipped.\nMEDIA:C:/out/site.zip", None, "stop")]),
+        "duo": ("DuoTask · 13 Dec", "local", [("user", "setup", "hidden", None), ("assistant", "Ready.", None, "stop"),
+                                             ("user", "what's on?", None, None), ("assistant", "One task is ready.", None, "stop")]),
+        "sub": ("child", "subagent", [("assistant", "secret", None, "stop")]),
+    }
+    for sid, (title, source, msgs) in rows.items():
+        conn.execute("insert into sessions (id, source, title, started_at, last_activity_at, message_count) values (?,?,?,?,?,?)",
+                     (sid, source, title, at - 60, at, len(msgs)))
+        for i, (role, content, kind, finish) in enumerate(msgs):
+            conn.execute("insert into messages (session_id, role, content, display_kind, finish_reason, timestamp) values (?,?,?,?,?,?)",
+                         (sid, role, content, kind, finish, at + i))
+    conn.commit()
+    conn.close()
+    tools.store = store_module.Store(tmp_path / "plugin-data" / "duotask" / "state.json")
+    return tmp_path
+
+
+def test_feed_mixes_duotask_talk_with_task_updates(home):
+    with tasks.connect() as conn:
+        items = tasks.feed(conn, {"duo"}, time.time() - 3600, time.time())
+    kinds = [(i["kind"], i.get("text", i.get("title"))[:20]) for i in items]
+    assert ("update", "Shipped.\nMEDIA:C:/ou") in kinds
+    assert ("me", "what's on?") in kinds and ("duo", "One task is ready.") in kinds
+    assert not any(k == "me" and t == "setup" for k, t in kinds)  # hidden setup prompt stays out
+    assert not any("secret" in t for _, t in kinds)  # subagents stay out
+    assert [i["kind"] for i in items if i["kind"] == "started"] == ["started"]  # only the real task, not DuoTask's own chat
+    update = next(i for i in items if i["kind"] == "update")
+    assert update["files"] == ["C:/out/site.zip"] and update["task"] == "task"
+
+
+def test_made_files(home):
+    with tasks.connect() as conn:
+        assert [f["path"] for f in tasks.made_files(conn, time.time() - 3600)] == ["C:/out/site.zip"]
+
+
+def test_day_chats_are_not_tasks(home):
+    tools.store.set_day("2026-12-13", "duo")
+    assert [t["title"] for t in json.loads(tools.duotask_list({}))["tasks"]] == ["Ship the site"]
+
+
+def test_plan_card_marks_needs_and_waiting(home):
+    with tasks.connect() as conn:
+        found = tasks.list_tasks(conn)
+    rev = next(t for t in found if t["id"] == "task")["revision"]
+    tools.store.set_plan("task", rev, {"title": "Ship it", "needs": False, "waiting": {"on": "other", "what": "Netlify support"},
+                                        "steps": [{"name": "Build", "done": True}, {"name": "", "done": False}]})
+    row = next(t for t in json.loads(tools.duotask_list({}))["tasks"] if t["id"] == "task")
+    assert row["status"] == "Waiting on someone" and row["waiting_on"] == "Netlify support"
+    assert tools.store.read()["plans"]["task"]["steps"] == [{"name": "Build", "done": True}]  # empty steps dropped
+
+
+def test_update_and_snooze(home):
+    out = json.loads(tools.duotask_update({"id": "task", "next_step": "Check DNS", "snooze_days": 2}))
+    assert out["ok"] and out["now"]["next_step"] == "Check DNS"
+    assert json.loads(tools.duotask_list({}))["tasks"] == [t for t in json.loads(tools.duotask_list({}))["tasks"] if t["id"] != "task"]
+    tools.duotask_update({"id": "task", "snooze_days": 0})
+    assert any(t["id"] == "task" for t in json.loads(tools.duotask_list({}))["tasks"])
+    assert json.loads(tools.duotask_update({"id": "task"}))["ok"] is False
+
+
+def test_followups_that_act_outside_hermes_always_wait(home):
+    assert json.loads(tools.duotask_followup({"id": "task", "message": "Retry the build"}))["waits_for_user"] is False
+    assert json.loads(tools.duotask_followup({"id": "task", "message": "Send the email to Apple"}))["waits_for_user"] is True
+    pending = [p for p in tools.store.read()["proposals"] if p["state"] == "pending"]
+    assert len(pending) == 1  # one open follow-up per task; the newer replaced the older
+    assert tools.store.settle(pending[0]["pid"], "sent")["state"] == "sent"
+
+
+def test_start_proposes_a_new_task(home):
+    out = json.loads(tools.duotask_start({"prompt": "Research cheap hosting", "title": "Find hosting"}))
+    p = tools.store.read()["proposals"][-1]
+    assert out["ok"] and p["kind"] == "new" and p["needs_ok"] is False and p["task"] == ""
+
+
+def test_risky_words():
+    assert store_module.risky("please email them") and store_module.risky("Deploy to prod")
+    assert not store_module.risky("rerun the tests") and not store_module.risky("summarise the reply")

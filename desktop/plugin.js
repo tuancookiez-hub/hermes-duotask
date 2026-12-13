@@ -1,17 +1,22 @@
 /**
  * DuoTask — Desktop plugin
  *
- * A Claude Duet-style Tasks page for Hermes Desktop. Every recent chat becomes a task with a plain
- * status (Working, Needs input, Ready for review, Stopped, Done) and a one-line "where it's at". Pick a
- * task to see its summary, the earlier steps, the latest reply, and a Reply to task box that sends
- * straight into that chat.
+ * A Claude Duet-style home for your Hermes work.
  *
- * Surfaces: ROUTES_AREA page at /duotask, SIDEBAR_NAV_AREA rail button, PALETTE_AREA command.
- * Reads: the package's own backend (GET /tasks, GET /task, read-only over state.db), falling back to
- * the session.list RPC when the backend is not loaded; host.state.busyBySession; approval.request
- * and clarify.request events. Writes: ctx.storage (done marks, seen marks, cached summaries,
- * settings); session.resume + prompt.submit when you reply; session.create + prompt.submit when you
- * add a task. AI summaries are optional llm.oneshot calls, one per changed chat.
+ * - Everything: one feed. Your talk with DuoTask (a fresh DuoTask chat each day, opened by a morning
+ *   brief), plus every other chat's replies shown as updates under that task's name, the files they made,
+ *   and the follow-ups DuoTask sent.
+ * - Tasks: each recent chat as a task with a status (Working, Needs input, Ready for review, Waiting on
+ *   someone, Stopped, Snoozed, Done) and a plan card (goal, steps, what it waits on). A side panel shows
+ *   the task as an Overview or as its Chat, with Reply to task and Mark as done.
+ * - Files: everything the agents handed over.
+ * - Sessions: the chats running now.
+ *
+ * Reads the package's backend (/api/plugins/duotask, read-only over state.db) and session.active_list.
+ * Writes: DuoTask's own state through the backend; ordinary chat messages (session.create, session.resume,
+ * prompt.submit) only when you press Send, at the morning brief, for new tasks the DuoTask chat starts,
+ * and for follow-ups (safe ones by themselves when allowed; anything that acts outside Hermes waits for
+ * your Do it). Plan cards are optional llm.oneshot calls, one per changed chat.
  *
  * Authoring rules: no JSX (the file loads uncompiled); import only @hermes/plugin-sdk, react and
  * react/jsx-runtime; colours come from theme variables.
@@ -38,14 +43,17 @@ import {
 const ID = 'duotask'
 const ROUTE = '/duotask'
 const KEY = ['duotask']
-const SUMMARY_LIMIT = 24
-const SUMMARY_PARALLEL = 2
+const PLAN_LIMIT = 24
+const PLAN_PARALLEL = 2
+const TITLE = 'DuoTask'
 
 const LABEL = {
   working: 'Working',
   needs_input: 'Needs input',
   review: 'Ready for review',
+  waiting: 'Waiting',
   stopped: 'Stopped',
+  snoozed: 'Snoozed',
   done: 'Done'
 }
 
@@ -53,138 +61,112 @@ const SECTIONS = [
   ['needs_input', 'Needs you'],
   ['working', 'Working'],
   ['review', 'Ready for review'],
-  ['stopped', 'Stopped']
+  ['waiting', 'Waiting on someone'],
+  ['stopped', 'Stopped'],
+  ['snoozed', 'Snoozed']
 ]
 
 const TABS = [
   ['all', 'All'],
   ['needs', 'Needs you'],
-  ['working', 'Working'],
-  ['done', 'Done']
+  ['done', 'Resolved']
 ]
 
 let ctx = null
 
-/* ─── Plugin-local state ─────────────────────────────────────────────────── */
+/* ─── State ──────────────────────────────────────────────────────────────── */
 
-const $settings = atom({ ai: true, days: 7, notify: true })
-const $stream = atom({}) // runtime session id → text streamed so far this turn
-const $working = atom({}) // runtime session id → true between message.start and message.complete
-const $alias = atom({}) // stored session id → runtime id this window attached with
-const EVERYTHING = '__everything__'
-const runtime = (id) => $alias.get()[id] || id
-const $seen = atom({}) // id → revision last opened
-const $ai = atom({}) // id → { rev, title, line, summary, needs }
-const $pending = atom({}) // runtime session id → 'approval' | 'clarify'
-const $selected = atom(null)
+const $settings = atom({ ai: true, days: 7, notify: true, brief: true, briefAt: '08:00', follow: true })
+const $view = atom('everything') // 'everything' | 'tasks' | 'files'
+const $selected = atom(null) // stored task id shown in the side panel
+const $mode = atom('overview') // 'overview' | 'chat'
 const $tab = atom('all')
 const $query = atom('')
-const $busyAi = atom({}) // id → true while a summary is being written
+const $feedDays = atom(3)
+const $pending = atom({}) // stored id → 'approval' | 'clarify'
+const $live = atom({}) // stored id → live status from session.active_list or events
+const $alias = atom({}) // runtime id → stored id
+const $stream = atom({}) // stored id → text streamed this turn
+const $planning = atom({}) // stored id → true while its plan card is being written
+const $tried = atom({}) // stored id → revision a plan was attempted for
 
 function load() {
-  const read = (key, fallback) => {
-    try {
-      return ctx.storage.get(key, fallback) ?? fallback
-    } catch {
-      return fallback
-    }
-  }
-  $settings.set({ ...$settings.get(), ...read('settings', {}) })
-  $seen.set(read('seen', {}))
-  $ai.set(read('ai', {}))
-}
-
-function save(key, store, value) {
-  store.set(value)
   try {
-    ctx.storage.set(key, value)
+    $settings.set({ ...$settings.get(), ...(ctx.storage.get('settings', {}) || {}) })
   } catch {
-    // Storage is a convenience; the page still works without it.
+    // Defaults are fine.
   }
 }
 
-const patch = (key, store, id, value) => {
+function saveSettings(change) {
+  const next = { ...$settings.get(), ...change }
+  $settings.set(next)
+  try {
+    ctx.storage.set('settings', next)
+  } catch {
+    // Storage is a convenience.
+  }
+}
+
+const put = (store, id, value) => {
   const next = { ...store.get() }
   if (value === undefined) delete next[id]
   else next[id] = value
-  save(key, store, next)
+  store.set(next)
 }
+
+const stored = (runtime) => $alias.get()[runtime] || runtime
 
 /* ─── Data ───────────────────────────────────────────────────────────────── */
 
-const unwrap = (result) => (result && typeof result === 'object' && 'result' in result && !('ok' in result) ? result.result : result)
+const unwrap = (r) => (r && typeof r === 'object' && 'result' in r && !('ok' in r) ? r.result : r)
+
+async function rest(path, opts) {
+  const result = await ctx.rest(path, { timeoutMs: 15000, ...opts })
+  if (!result || !result.ok) throw new Error(result?.error || 'DuoTask backend is not loaded yet.')
+  return result
+}
+
+async function readLive() {
+  try {
+    const list = unwrap(await host.request('session.active_list', {}))
+    const live = {}
+    const alias = { ...$alias.get() }
+    ;(list?.sessions || []).forEach((s) => {
+      const key = s.session_key || s.id
+      alias[s.id] = key
+      live[key] = s.status
+    })
+    $alias.set(alias)
+    $live.set(live)
+  } catch {
+    // Older gateways: events still drive the live state.
+  }
+}
 
 async function fetchTasks(days) {
-  try {
-    const result = await ctx.rest(`/tasks?days=${days}&limit=80`, { timeoutMs: 15000 })
-    if (result && result.ok) return { tasks: result.tasks, now: result.now, backend: true }
-    if (result && result.error) throw new Error(result.error)
-  } catch (err) {
-    // Fall through to the RPC list: the backend is missing until the gateway loads it.
-    fetchTasks.lastError = err
-  }
-  const list = unwrap(await host.request('session.list', { limit: 80 }))
-  const now = Date.now() / 1000
-  const tasks = (list?.sessions || [])
-    .filter((s) => (s.started_at || 0) > now - days * 86400)
-    .map((s) => ({
-      id: s.id,
-      title: s.title || '',
-      updated_at: s.started_at,
-      message_count: s.message_count || 0,
-      revision: `${s.message_count || 0}:list`,
-      state: 'review',
-      first_ask: '',
-      last_ask: '',
-      last_reply: s.preview || '',
-      activity: '',
-      files: []
-    }))
-  return { tasks, now, backend: false }
+  await readLive()
+  return rest(`/tasks?days=${days}&limit=80`)
 }
 
-async function fetchTask(id) {
-  const result = await ctx.rest(`/task?id=${encodeURIComponent(id)}`, { timeoutMs: 15000 })
-  if (!result || !result.ok) throw new Error(result?.error || 'This chat could not be read.')
-  return result.task
-}
+const fetchTask = async (id) => (await rest(`/task?id=${encodeURIComponent(id)}`)).task
+const fetchFeed = (days) => rest(`/feed?days=${days}&limit=220`)
+const fetchFiles = () => rest('/files?days=30')
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: KEY })
 
-/** The status the user sees: live signals beat the stored transcript, and a done mark beats both. */
-function statusOf(task, live) {
-  if (task.done) return 'done'
-  if (live.busy[task.id] || live.working[task.id]) return 'working'
-  if (live.pending[task.id]) return 'needs_input'
-  if (task.state === 'working' || task.state === 'stopped') return task.state
-  const ai = live.ai[task.id]
-  if (ai && ai.rev === task.revision && typeof ai.needs === 'boolean') return ai.needs ? 'needs_input' : 'review'
-  return task.state
-}
+/* ─── Text helpers ───────────────────────────────────────────────────────── */
 
 function firstSentence(text) {
   const plain = String(text || '')
     .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^MEDIA:.*$/gm, ' ')
     .replace(/[#*_`>|]/g, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/\s+/g, ' ')
     .trim()
   const match = plain.match(/^(.{20,220}?[.!?])(\s|$)/)
   return match ? match[1] : plain.slice(0, 200)
-}
-
-function lineOf(task, status, ai) {
-  if (status === 'working') return task.activity || 'Working on it…'
-  if (ai && ai.line) return ai.line
-  if (status === 'needs_input') {
-    const tail = String(task.last_reply || '').trim().split('\n').filter(Boolean).pop() || ''
-    return firstSentence(tail) || firstSentence(task.last_reply)
-  }
-  return firstSentence(task.last_reply) || (status === 'stopped' ? 'The last turn did not finish.' : '')
-}
-
-function titleOf(task, ai) {
-  return (ai && ai.title) || task.title || firstSentence(task.first_ask) || 'Untitled chat'
 }
 
 function ago(seconds) {
@@ -195,9 +177,32 @@ function ago(seconds) {
   return `${Math.floor(s / 86400)}d`
 }
 
-function fileName(path) {
-  return String(path).split(/[\\/]/).pop() || String(path)
+const agoLong = (seconds) => (ago(seconds) === 'now' ? 'just now' : `${ago(seconds)} ago`)
+
+function clock(seconds) {
+  return new Date(seconds * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 }
+
+function dayLabel(seconds) {
+  const d = new Date(seconds * 1000)
+  const today = new Date()
+  const yesterday = new Date(Date.now() - 86400000)
+  if (d.toDateString() === today.toDateString()) return 'Today'
+  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday'
+  return d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })
+}
+
+function todayKey(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+function briefDue(at, last, date = new Date()) {
+  const [h, m] = String(at || '08:00').split(':').map((n) => parseInt(n, 10) || 0)
+  return last !== todayKey(date) && date.getHours() * 60 + date.getMinutes() >= h * 60 + m
+}
+
+const fileName = (path) => String(path).split(/[\\/]/).pop() || String(path)
 
 function fileKind(path) {
   const ext = (fileName(path).split('.').pop() || '').toLowerCase()
@@ -208,52 +213,96 @@ function fileKind(path) {
   if (['pdf', 'md', 'docx', 'txt'].includes(ext)) return 'Document'
   if (['xlsx', 'csv'].includes(ext)) return 'Spreadsheet'
   if (['pptx'].includes(ext)) return 'Slides'
+  if (['zip', '7z', 'tar', 'gz'].includes(ext)) return 'Archive'
   return 'File'
 }
 
-/* ─── AI summaries ───────────────────────────────────────────────────────── */
+/** Strip MEDIA lines from text shown in a bubble; the files show as cards instead. */
+const bodyOf = (text) => String(text || '').replace(/^\s*MEDIA:.*$/gm, '').trim()
 
-const SUMMARY_PROMPT = `You turn one chat between a user and their AI agent into a task card for the user's to-do list.
-Reply with JSON only, no code fences, in this shape:
-{"title": "...", "needs": true, "line": "...", "summary": "..."}
-title: the task in plain words, 3 to 9 words, starting with a verb, like "Plan a content creation control centre". No quotes, no full stop.
-needs: true only when the agent's latest reply asks the user a question or waits on a decision or action from them. False when it reports finished work.
-line: one sentence of at most 22 words for the user, saying what is ready for them or what the agent needs from them. Speak to the user ("Your ...", "Should I ...").
-summary: one or two sentences on what this task is and why it matters.
+/* ─── Status and titles ──────────────────────────────────────────────────── */
+
+function statusOf(task, live) {
+  if (task.status === 'done') return 'done'
+  const now = live.live[task.id]
+  if (now === 'working' || now === 'streaming' || now === 'starting') return 'working'
+  if (now === 'waiting' || live.pending[task.id]) return 'needs_input'
+  return task.status || task.state
+}
+
+function cardOf(task) {
+  const plan = task.plan || {}
+  const edit = task.edit || {}
+  const fresh = task.plan_fresh
+  return {
+    title: edit.title || plan.title || task.title || firstSentence(task.first_ask) || 'Untitled chat',
+    summary: fresh ? plan.summary : plan.summary || '',
+    goal: plan.goal || '',
+    steps: plan.steps || [],
+    next: edit.next_step || (plan.steps || []).find((s) => !s.done)?.name || '',
+    note: edit.note || '',
+    line: fresh && plan.line ? plan.line : ''
+  }
+}
+
+function lineOf(task, status, card) {
+  if (status === 'working') return task.activity || 'Working on it…'
+  if (status === 'waiting' && task.waiting_on) return `Waiting on ${task.waiting_on}`
+  if (card.line) return card.line
+  if (status === 'needs_input') {
+    const tail = bodyOf(task.last_reply).split('\n').filter(Boolean).pop() || ''
+    return firstSentence(tail) || firstSentence(task.last_reply)
+  }
+  return firstSentence(task.last_reply) || (status === 'stopped' ? 'The last turn did not finish.' : '')
+}
+
+function rowOf(task, live) {
+  const status = statusOf(task, live)
+  const card = cardOf(task)
+  return { task, status, card, title: card.title, line: lineOf(task, status, card) }
+}
+
+/* ─── Plan cards (AI) ────────────────────────────────────────────────────── */
+
+const PLAN_PROMPT = `You turn one chat between a user and their AI agent into a task card for the user's shared to-do list.
+Reply with JSON only, no code fences:
+{"title": "...", "goal": "...", "summary": "...", "line": "...", "needs": false, "waiting": {"on": "nothing", "what": ""}, "steps": [{"name": "...", "done": true}]}
+title: the task in plain words, 3 to 9 words, starting with a verb. No quotes, no full stop.
+goal: one sentence on what the user wants out of this, starting "You want".
+summary: one or two sentences on where it stands now.
+line: one sentence of at most 22 words for the user: what is ready for them, or what the agent needs from them. Speak to the user.
+needs: true only when the agent's latest reply asks the user a question or waits on a decision or action from them.
+waiting: who the task now waits on. "you" (the user), "other" (a named person, company or service: put the name in "what", e.g. "Apple Developer Support"), or "nothing".
+steps: the work as 2 to 7 short steps in order, each a plain verb phrase of at most 9 words, one per real stage of the chat (merge small back-and-forth). Mark done the ones finished. Add at most two not-done next steps if the chat makes them clear.
 Write in the language of the chat. Never invent facts that are not in the chat.`
 
 const queue = []
 let running = 0
 
-function wantSummaries(tasks) {
+function wantPlans(rows) {
   if (!$settings.get().ai) return
-  const ai = $ai.get()
-  const busy = $busyAi.get()
-  tasks
-    .filter((t) => t.state !== 'working' && t.last_reply && (!ai[t.id] || ai[t.id].rev !== t.revision) && !busy[t.id])
-    .slice(0, SUMMARY_LIMIT)
-    .forEach((t) => {
-      if (!queue.some((q) => q.id === t.id)) queue.push(t)
-    })
+  const tried = $tried.get()
+  rows
+    .filter((r) => r.status !== 'working' && r.status !== 'done' && r.task.last_reply && !r.task.plan_fresh)
+    .filter((r) => tried[r.task.id] !== r.task.revision && !queue.some((q) => q.id === r.task.id))
+    .slice(0, PLAN_LIMIT)
+    .forEach((r) => queue.push(r.task))
   pump()
 }
 
 function pump() {
-  while (running < SUMMARY_PARALLEL && queue.length) {
+  while (running < PLAN_PARALLEL && queue.length) {
     const task = queue.shift()
     running += 1
-    $busyAi.set({ ...$busyAi.get(), [task.id]: true })
-    summarize(task)
+    put($tried, task.id, task.revision)
+    put($planning, task.id, true)
+    plan(task)
+      .then((card) => (card ? rest('/plan', { method: 'POST', body: { id: task.id, rev: task.revision, plan: card } }) : null))
       .catch(() => null)
-      .then((result) => {
-        if (result) patch('ai', $ai, task.id, { ...result, rev: task.revision })
-        else patch('ai', $ai, task.id, { rev: task.revision, failed: true })
-      })
       .finally(() => {
         running -= 1
-        const busy = { ...$busyAi.get() }
-        delete busy[task.id]
-        $busyAi.set(busy)
+        put($planning, task.id, undefined)
+        if (!queue.length) refresh()
         pump()
       })
   }
@@ -266,54 +315,43 @@ function parseCard(text) {
   if (start < 0 || end <= start) return null
   try {
     const card = JSON.parse(raw.slice(start, end + 1))
-    const clean = (value, cap) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, cap)
-    return {
-      title: clean(card.title, 90).replace(/[.。]$/, ''),
-      needs: Boolean(card.needs),
-      line: clean(card.line, 220),
-      summary: clean(card.summary, 420)
-    }
+    if (!card || typeof card !== 'object' || !card.title) return null
+    return { ...card, title: String(card.title).replace(/[.。]\s*$/, '') }
   } catch {
     return null
   }
 }
 
-async function summarize(task) {
+async function plan(task) {
+  const asks = (task.asks || []).map((a, i) => `${i + 1}. ${a}`).join('\n')
   const input = [
     `Chat title: ${task.title || '(none)'}`,
-    `First request: ${task.first_ask || '(none)'}`,
-    task.last_ask && task.last_ask !== task.first_ask ? `Latest request: ${task.last_ask}` : '',
-    `Agent's latest reply: ${String(task.last_reply || '').slice(-1600)}`
-  ]
-    .filter(Boolean)
-    .join('\n\n')
-  const result = unwrap(
-    await host.request('llm.oneshot', { instructions: SUMMARY_PROMPT, input, max_tokens: 400, temperature: 0.2 })
-  )
+    `The user's requests, oldest first:\n${asks || task.first_ask || '(none)'}`,
+    `Agent's latest reply: ${String(task.last_reply || '').slice(-1800)}`
+  ].join('\n\n')
+  const result = unwrap(await host.request('llm.oneshot', { instructions: PLAN_PROMPT, input, max_tokens: 700, temperature: 0.2 }))
   return parseCard(result?.text)
 }
 
-/* ─── Actions ────────────────────────────────────────────────────────────── */
+/* ─── Sending ────────────────────────────────────────────────────────────── */
 
-async function reply(task, text) {
+async function send(id, text, hidden) {
+  const live = unwrap(await host.request('session.resume', { session_id: id, lazy: true, omit_messages: true, defer_history: true }))
+  const sid = live?.session_id || id
+  put($alias, sid, id)
+  unwrap(await host.request('prompt.submit', { session_id: sid, text, ...(hidden ? { display_kind: 'hidden' } : {}) }))
+  return sid
+}
+
+async function reply(task, text, quiet) {
   const body = text.trim()
   if (!body) return false
   try {
-    const live = unwrap(
-      await host.request('session.resume', { session_id: task.id, lazy: true, omit_messages: true, defer_history: true })
-    )
-    const sid = live?.session_id || task.id
-    if (sid !== task.id) $alias.set({ ...$alias.get(), [task.id]: sid })
-    unwrap(await host.request('prompt.submit', { session_id: sid, text: body }))
-    if (!task.quiet) host.notify({ kind: 'success', message: 'Sent to the task.' })
+    await send(task.id, body)
+    if (!quiet) host.notify({ kind: 'success', message: 'Sent to the task.' })
     setTimeout(refresh, 1500)
     return true
   } catch (err) {
-    // Last resort: open the chat and type it there, the way a person would.
-    await host.openSession(task.id).catch(() => {})
-    await new Promise((done) => setTimeout(done, 900))
-    const sent = host.composer?.submit?.(host.state.focusedSessionId.get(), body)
-    if (sent) return true
     host.notifyError?.(err, 'Could not send to this task.')
     return false
   }
@@ -321,36 +359,135 @@ async function reply(task, text) {
 
 async function addTask(text) {
   const body = text.trim()
-  if (!body) return false
-  try {
-    const created = unwrap(await host.request('session.create', {}))
-    unwrap(await host.request('prompt.submit', { session_id: created.session_id, text: body }))
-    host.notify({ kind: 'success', message: 'Task started.' })
-    setTimeout(refresh, 2500)
-    return true
-  } catch (err) {
-    host.newChat?.()
-    await new Promise((done) => setTimeout(done, 900))
-    const sent = host.composer?.submit?.(host.state.focusedSessionId.get(), body)
-    if (sent) return true
-    host.notifyError?.(err, 'Could not start the task.')
-    return false
-  }
+  if (!body) return null
+  const created = unwrap(await host.request('session.create', {}))
+  put($alias, created.session_id, created.stored_session_id || created.session_id)
+  unwrap(await host.request('prompt.submit', { session_id: created.session_id, text: body }))
+  setTimeout(refresh, 2500)
+  return created.stored_session_id || created.session_id
 }
 
 async function toggleDone(task) {
-  const done = Boolean(task.done)
+  const done = task.status === 'done'
   try {
-    const result = await ctx.rest('/done', { method: 'POST', body: { id: task.id, done: !done, count: task.message_count } })
-    if (!result?.ok) throw new Error(result?.error || 'Could not save.')
+    await rest('/done', { method: 'POST', body: { id: task.id, done: !done, count: task.message_count } })
     host.notify({ kind: 'info', message: done ? 'Moved back to your tasks.' : 'Marked done.' })
   } catch (err) {
-    host.notifyError?.(err, 'Could not change this task. Is the DuoTask plugin turned on?')
+    host.notifyError?.(err, 'Could not change this task.')
   }
   refresh()
 }
 
-const openChat = (task) => host.openSession(task.id).catch((err) => host.notifyError?.(err, 'Could not open the chat.'))
+const openChat = (id) => host.openSession(id).catch((err) => host.notifyError?.(err, 'Could not open the chat.'))
+const openTask = (id) => {
+  $selected.set(id)
+  $mode.set('overview')
+}
+
+/* ─── The DuoTask chat of the day ────────────────────────────────────────── */
+
+const SETUP = `You are DuoTask, my task partner inside Hermes. This chat is today's page of our Everything feed: I come here to see what is going on across all my other Hermes chats and to hand you new work.
+Use the duotask tools and follow the duotask skill. Keep answers short and plain, and lead with what needs me.
+When you name a task, write it as a link: [task title](#duotask:TASK_ID).
+When I ask for real work (anything more than a quick answer), start it as its own task with duotask_start instead of doing it here, and tell me in one line.
+Only mark a task done when I ask or say yes. Reply to this message with just "Ready."`
+
+function briefPrompt() {
+  const date = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })
+  return `Morning brief for ${date}.
+Call duotask_list (days 2, status all). Then write the brief, at most 200 words, with these parts, leaving out any that are empty:
+**Needs you**: questions and decisions waiting on me.
+**Ready for review**: what finished since yesterday.
+**Still going or stuck**: working, waiting on someone, stopped.
+**Yesterday**: what got done or ticked off.
+**Do next**: the one or two things I should do first.
+Link every task. For a stopped or quiet task with a clear next step, call duotask_followup (needs_ok true if it acts outside Hermes) and mention it in one line. If a task's card is out of date with what you read (it waits on someone, a new next step), fix it with duotask_update.`
+}
+
+let opening = null
+
+async function ensureToday(days) {
+  const key = todayKey()
+  if (days?.[key]) return days[key]
+  if (opening) return opening
+  opening = (async () => {
+    const label = new Date().toLocaleDateString([], { day: 'numeric', month: 'short' })
+    const created = unwrap(await host.request('session.create', { title: `${TITLE} · ${label}` }))
+    const id = created.stored_session_id || created.session_id
+    put($alias, created.session_id, id)
+    await rest('/day', { method: 'POST', body: { date: key, id } })
+    unwrap(await host.request('prompt.submit', { session_id: created.session_id, text: SETUP, display_kind: 'hidden' }))
+    return id
+  })()
+  try {
+    return await opening
+  } finally {
+    opening = null
+    refresh()
+  }
+}
+
+async function talk(text) {
+  const body = text.trim()
+  if (!body) return false
+  try {
+    const tasks = queryClient.getQueryData([...KEY, 'tasks', $settings.get().days])
+    const id = await ensureToday(tasks?.days)
+    await send(id, body)
+    setTimeout(refresh, 800)
+    return true
+  } catch (err) {
+    host.notifyError?.(err, 'Could not reach DuoTask.')
+    return false
+  }
+}
+
+const briefing = new Set()
+
+async function runBrief(force) {
+  const settings = $settings.get()
+  const last = ctx.storage.get('briefed', '')
+  if (!force && (!settings.brief || !briefDue(settings.briefAt, last))) return
+  ctx.storage.set('briefed', todayKey())
+  try {
+    const data = await fetchTasks(settings.days)
+    const id = await ensureToday(data.days)
+    briefing.add(id)
+    await send(id, briefPrompt().replace('Morning brief', force ? 'Brief' : 'Morning brief'), true)
+  } catch {
+    // The next tick tries again tomorrow; Start a brief now still works.
+  }
+}
+
+/* ─── Follow-ups ─────────────────────────────────────────────────────────── */
+
+const sending = new Set()
+
+async function runProposal(p, approved) {
+  if (sending.has(p.pid)) return
+  sending.add(p.pid)
+  try {
+    if (p.kind === 'new') await addTask(p.message)
+    else await send(p.task, p.message)
+    await rest('/proposal', { method: 'POST', body: { pid: p.pid, state: approved ? 'sent' : 'auto' } })
+    if (approved) host.notify({ kind: 'success', message: p.kind === 'new' ? 'Task started.' : 'Follow-up sent.' })
+  } catch (err) {
+    await rest('/proposal', { method: 'POST', body: { pid: p.pid, state: 'failed' } }).catch(() => null)
+    if (approved) host.notifyError?.(err, 'Could not send the follow-up.')
+  } finally {
+    sending.delete(p.pid)
+    refresh()
+  }
+}
+
+function autoProposals(list) {
+  const settings = $settings.get()
+  ;(list || [])
+    .filter((p) => p.state === 'pending' && !p.needs_ok && (p.kind === 'new' || settings.follow))
+    .forEach((p) => runProposal(p, false))
+}
+
+const dismiss = (p) => rest('/proposal', { method: 'POST', body: { pid: p.pid, state: 'dismissed' } }).then(refresh, refresh)
 
 /* ─── Notifications when work comes back ─────────────────────────────────── */
 
@@ -374,21 +511,36 @@ const CSS = `
  --dt-line:var(--ui-stroke-secondary);--dt-line3:var(--ui-stroke-tertiary,var(--ui-stroke-secondary));
  --dt-hover:var(--portal-surface-row-hover,color-mix(in oklab,var(--ui-text-primary) 6%,transparent));
  --dt-sel:var(--portal-surface-selected,color-mix(in oklab,var(--ui-text-primary) 10%,transparent));
- --dt-card:var(--portal-surface-card,var(--ui-bg-card,color-mix(in oklab,var(--ui-text-primary) 4%,transparent)));
+ --dt-card:var(--portal-surface-card,var(--ui-bg-card,color-mix(in oklab,var(--ui-text-primary) 5%,transparent)));
  --dt-field:var(--portal-surface-field,color-mix(in oklab,var(--ui-text-primary) 4%,transparent));
  --dt-accent:var(--portal-surface-brand,var(--ui-accent));
  --dt-needs:var(--portal-status-attention,var(--ui-yellow,#d9a400));
  --dt-ready:var(--portal-status-online,var(--ui-green,#3fb950));
- --dt-stop:var(--ui-text-tertiary);
- height:100%;display:grid;grid-template-columns:minmax(340px,44%) 1fr;color:var(--dt-text);
+ height:100%;display:grid;grid-template-columns:210px minmax(0,1fr);color:var(--dt-text);
  font-family:var(--portal-font-body,inherit);font-size:13px;min-height:0;overflow:hidden}
-.dt-page.dt-narrow{grid-template-columns:1fr}
+.dt-page.dt-split{grid-template-columns:210px minmax(0,1fr) minmax(380px,46%)}
+.dt-page.dt-narrow{grid-template-columns:minmax(0,1fr)}
 .dt-col{display:flex;flex-direction:column;min-height:0;min-width:0}
-.dt-list{border-right:1px solid var(--dt-line)}
-.dt-head{display:flex;align-items:center;gap:8px;padding:14px 16px 6px}
+.dt-nav{border-right:1px solid var(--dt-line);padding:12px 8px;gap:2px;overflow:auto}
+.dt-brand{display:flex;align-items:center;gap:8px;font-weight:600;font-size:15px;padding:4px 10px 12px;font-family:var(--portal-font-display,inherit)}
+.dt-brand .dt-mark{color:var(--dt-accent)}
+.dt-navi{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:8px;border:0;background:none;color:var(--dt-text2);
+ cursor:pointer;font:inherit;width:100%;text-align:left}
+.dt-navi:hover{background:var(--dt-hover);color:var(--dt-text)}
+.dt-navi.dt-on{background:var(--dt-sel);color:var(--dt-text);font-weight:500}
+.dt-navi .dt-badge{margin-left:auto;font-size:11px;color:var(--dt-needs)}
+.dt-navh{display:flex;align-items:center;padding:16px 10px 6px;color:var(--dt-text3);font-size:12px}
+.dt-sess{display:grid;grid-template-columns:16px 1fr;gap:0 8px;padding:6px 10px;border-radius:8px;border:0;background:none;width:100%;
+ text-align:left;cursor:pointer;color:var(--dt-text);font:inherit}
+.dt-sess:hover{background:var(--dt-hover)}
+.dt-sess b{font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dt-sess span{grid-column:2;color:var(--dt-text3);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dt-sess .codicon{color:var(--dt-text3);margin-top:2px}
+.dt-navfoot{margin-top:auto;padding-top:12px}
+.dt-head{display:flex;align-items:center;gap:6px;padding:12px 16px 6px}
 .dt-h1{font-size:15px;font-weight:600;flex:1;font-family:var(--portal-font-display,inherit)}
 .dt-icon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:7px;
- color:var(--dt-text2);background:none;border:0;cursor:pointer}
+ color:var(--dt-text2);background:none;border:0;cursor:pointer;flex:none}
 .dt-icon:hover{background:var(--dt-hover);color:var(--dt-text)}
 .dt-icon[disabled]{opacity:.4;cursor:default}
 .dt-icon.dt-on{color:var(--dt-accent)}
@@ -397,15 +549,15 @@ const CSS = `
 .dt-tab:hover{background:var(--dt-hover);color:var(--dt-text)}
 .dt-tab.dt-on{background:var(--dt-sel);color:var(--dt-text);font-weight:500}
 .dt-tab .dt-n{margin-left:5px;color:var(--dt-text3);font-size:11px}
-.dt-field{display:flex;align-items:center;gap:8px;margin:4px 12px 8px;padding:0 10px;border:1px solid var(--dt-line);
- border-radius:10px;background:var(--dt-field)}
+.dt-field{display:flex;align-items:center;gap:8px;margin:4px 12px 8px;padding:0 6px 0 12px;border:1px solid var(--dt-line);
+ border-radius:12px;background:var(--dt-field)}
 .dt-field:focus-within{border-color:var(--dt-accent)}
-.dt-field input,.dt-field textarea{flex:1;border:0;outline:0;background:none;color:var(--dt-text);font:inherit;padding:9px 0;resize:none}
+.dt-field input,.dt-field textarea{flex:1;border:0;outline:0;background:none;color:var(--dt-text);font:inherit;padding:10px 0;resize:none;min-width:0}
 .dt-field input::placeholder,.dt-field textarea::placeholder{color:var(--dt-text3)}
-.dt-settings{margin:0 12px 8px;padding:10px 12px;border:1px solid var(--dt-line);border-radius:10px;display:grid;gap:8px}
+.dt-settings{margin:4px 4px 8px;padding:10px 12px;border:1px solid var(--dt-line);border-radius:10px;display:grid;gap:10px;font-size:12px}
 .dt-setrow{display:flex;align-items:center;gap:10px;color:var(--dt-text2)}
 .dt-setrow span{flex:1}
-.dt-days{display:flex;gap:4px}
+.dt-setrow input[type=time]{background:var(--dt-field);border:1px solid var(--dt-line);color:var(--dt-text);border-radius:6px;padding:2px 4px;font:inherit}
 .dt-scroll{flex:1;overflow:auto;min-height:0;padding:0 8px 16px}
 .dt-sec{display:flex;align-items:center;gap:6px;padding:12px 8px 6px;color:var(--dt-text2);font-weight:500;
  cursor:pointer;user-select:none;background:none;border:0;font:inherit;width:100%;text-align:left}
@@ -416,65 +568,82 @@ const CSS = `
 .dt-row.dt-on{background:var(--dt-sel)}
 .dt-row .dt-title{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dt-row .dt-age{color:var(--dt-text3);font-size:12px;padding-left:6px}
-.dt-row .dt-sub{grid-column:2/4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--dt-text3)}
-.dt-row .dt-unseen{position:absolute;right:6px;top:30px;width:6px;height:6px;border-radius:50%;background:var(--dt-accent)}
+.dt-row .dt-sub{grid-column:2/4;color:var(--dt-text3);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.dt-row .dt-next{grid-column:2/4;color:var(--dt-text3);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.85}
 .dt-st{font-weight:500}
 .dt-st-working{color:var(--dt-accent)}.dt-st-needs_input{color:var(--dt-needs)}.dt-st-review{color:var(--dt-ready)}
-.dt-st-stopped{color:var(--dt-stop)}.dt-st-done{color:var(--dt-text3)}
-.dt-ring{width:15px;height:15px;border-radius:50%;border:2px solid currentColor;margin-top:2px;box-sizing:border-box}
+.dt-st-waiting,.dt-st-stopped,.dt-st-snoozed{color:var(--dt-text3)}.dt-st-done{color:var(--dt-text3)}
+.dt-ring{width:15px;height:15px;border-radius:50%;border:2px solid currentColor;margin-top:2px;box-sizing:border-box;flex:none}
 .dt-ring.dt-st-working{border-style:dashed;animation:dt-spin 2.4s linear infinite}
 .dt-ring.dt-st-needs_input{border-right-color:transparent;border-bottom-color:transparent;transform:rotate(-45deg)}
-.dt-ring.dt-st-stopped{border-style:dotted}
+.dt-ring.dt-st-stopped,.dt-ring.dt-st-snoozed{border-style:dotted}
+.dt-ring.dt-st-waiting{border-style:double;border-width:3px}
 .dt-ring.dt-st-done{background:currentColor}
 @keyframes dt-spin{to{transform:rotate(360deg)}}
 .dt-files{grid-column:2/4;display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
-.dt-file{display:flex;flex-direction:column;gap:3px;min-width:120px;max-width:170px;padding:10px 12px;border-radius:9px;
+.dt-file{display:flex;flex-direction:column;gap:3px;min-width:130px;max-width:200px;padding:10px 12px;border-radius:10px;
  border:1px solid var(--dt-line);background:var(--dt-card);cursor:pointer;text-align:left;color:var(--dt-text);font:inherit}
 .dt-file:hover{border-color:var(--dt-accent)}
 .dt-file b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dt-file span{color:var(--dt-text3);font-size:12px}
-.dt-bar{display:flex;align-items:center;justify-content:flex-end;gap:4px;padding:10px 14px;border-bottom:1px solid var(--dt-line);min-height:49px;box-sizing:border-box}
+.dt-bar{display:flex;align-items:center;gap:4px;padding:10px 14px;border-bottom:1px solid var(--dt-line);min-height:49px;box-sizing:border-box}
 .dt-bar .dt-count{color:var(--dt-text3);font-size:12px;margin:0 6px}
-.dt-bar .dt-back{margin-right:auto}
+.dt-bar-title{flex:1;min-width:0;display:flex;align-items:center;gap:8px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dt-detail{flex:1;overflow:auto;min-height:0}
-.dt-inner{max-width:760px;margin:0 auto;padding:28px 28px 24px}
+.dt-inner{max-width:760px;margin:0 auto;padding:26px 28px 20px}
 .dt-dh{font-size:21px;font-weight:600;line-height:1.3;margin:0 0 8px;font-family:var(--portal-font-display,inherit)}
 .dt-sum{color:var(--dt-text2);line-height:1.55;margin:0 0 8px}
-.dt-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;color:var(--dt-text3);margin-bottom:18px}
+.dt-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;color:var(--dt-text3);margin-bottom:14px}
+.dt-goal{color:var(--dt-text2);line-height:1.5;margin:0 0 6px}
+.dt-goal b{color:var(--dt-text3);font-weight:500;margin-right:4px}
 .dt-link{background:none;border:0;padding:0;color:var(--dt-accent);cursor:pointer;font:inherit;display:inline-flex;align-items:center;gap:4px}
 .dt-link:hover{text-decoration:underline}
-.dt-steps{margin-top:18px;border-left:1px solid var(--dt-line);margin-left:7px;padding-left:18px}
-.dt-earlier{display:flex;align-items:center;gap:6px;color:var(--dt-text3);background:none;border:0;padding:4px 0;cursor:pointer;font:inherit;margin-left:-25px}
+.dt-steps{margin-top:18px}
+.dt-earlier{display:flex;align-items:center;gap:6px;color:var(--dt-text3);background:none;border:0;padding:4px 0;cursor:pointer;font:inherit}
 .dt-earlier:hover{color:var(--dt-text)}
-.dt-step{position:relative;padding:6px 0}
-.dt-step:before{content:'';position:absolute;left:-23px;top:12px;width:9px;height:9px;border-radius:50%;background:var(--dt-line)}
-.dt-step.dt-last:before{background:var(--dt-accent)}
-.dt-ask{color:var(--dt-text2);line-height:1.5;white-space:pre-wrap}
-.dt-ask.dt-clip{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal}
-.dt-who{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--dt-text3);margin-bottom:2px}
-.dt-bubble{margin-top:6px;padding:12px 16px;border-radius:14px;background:var(--dt-card);border:1px solid var(--dt-line3);line-height:1.55;overflow-wrap:anywhere}
+.dt-step{display:flex;align-items:flex-start;gap:8px;padding:5px 0;color:var(--dt-text2);line-height:1.45}
+.dt-step .codicon{margin-top:2px;flex:none}
+.dt-step.dt-done{color:var(--dt-text3)}
+.dt-step.dt-cur{color:var(--dt-text);font-weight:500}
+.dt-step.dt-todo{color:var(--dt-text3)}
+.dt-bubble{margin-top:6px;padding:12px 16px;border-radius:16px;background:var(--dt-card);border:1px solid var(--dt-line3);line-height:1.55;overflow-wrap:anywhere;position:relative}
 .dt-bubble pre{white-space:pre-wrap}
-.dt-working{display:flex;align-items:center;gap:8px;color:var(--dt-accent);padding:10px 0}
-.dt-compose{padding:10px 18px 16px;border-top:1px solid var(--dt-line)}
-.dt-compose .dt-field{max-width:760px;margin:0 auto;align-items:flex-end;padding:2px 6px 2px 12px}
+.dt-clamp{max-height:300px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 70%,transparent);mask-image:linear-gradient(#000 70%,transparent)}
+.dt-more{display:block;margin-top:6px;background:none;border:0;padding:0;color:var(--dt-text2);cursor:pointer;font:inherit;font-weight:500}
+.dt-more:hover{color:var(--dt-text)}
+.dt-actions{display:flex;gap:8px;margin-top:14px}
+.dt-btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--dt-line);background:var(--dt-card);color:var(--dt-text);
+ border-radius:9px;padding:6px 12px;cursor:pointer;font:inherit;font-weight:500}
+.dt-btn:hover{border-color:var(--dt-accent)}
+.dt-btn.dt-primary{background:var(--dt-text);color:var(--ui-bg-editor,var(--dt-card));border-color:transparent}
+.dt-btn[disabled]{opacity:.5;cursor:default}
+.dt-working{display:flex;align-items:center;gap:8px;color:var(--dt-accent);padding:8px 0}
+.dt-compose{padding:8px 18px 14px}
+.dt-compose .dt-field{max-width:760px;margin:0 auto;align-items:flex-end}
 .dt-compose textarea{max-height:160px;min-height:20px}
-.dt-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;height:100%;color:var(--dt-text3);text-align:center;padding:24px}
-.dt-empty b{color:var(--dt-text2);font-weight:500}
-.dt-every{margin-top:6px;border:1px solid var(--dt-line3)}
-.dt-spark{color:var(--dt-accent);display:flex;align-items:flex-start;padding-top:1px}
-.dt-spark.dt-big{font-size:26px}
-.dt-bar-title{margin-right:auto;font-weight:600;padding-left:4px}
-.dt-thread{display:flex;flex-direction:column;gap:12px}
-.dt-me{align-self:flex-end;max-width:80%;padding:10px 14px;border-radius:14px 14px 4px 14px;
- background:var(--dt-user-bubble,var(--dt-sel));border:1px solid var(--dt-user-bubble-border,transparent);white-space:pre-wrap;line-height:1.5;overflow-wrap:anywhere}
-.dt-them{align-self:stretch}
+.dt-modes{max-width:760px;margin:0 auto 6px;display:flex;gap:4px}
 .dt-chips{display:flex;gap:6px;flex-wrap:wrap;max-width:760px;margin:0 auto 8px}
 .dt-chip{border:1px solid var(--dt-line);background:none;color:var(--dt-text2);border-radius:999px;padding:4px 11px;cursor:pointer;font:inherit;font-size:12px}
-.dt-chip:hover{color:var(--dt-text);border-color:var(--dt-accent)}
-.dt-start{margin-top:6px;border:0;border-radius:9px;padding:8px 16px;background:var(--dt-accent);color:var(--dt-midground-foreground,var(--ui-bg-editor));cursor:pointer;font:inherit;font-weight:500}
-.dt-start[disabled]{opacity:.6}
+.dt-chip:hover,.dt-chip.dt-on{color:var(--dt-text);border-color:var(--dt-accent)}
+.dt-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:240px;height:100%;color:var(--dt-text3);text-align:center;padding:24px;line-height:1.5}
+.dt-empty b{color:var(--dt-text2);font-weight:500;font-size:14px}
 .dt-note{margin:0 12px 8px;padding:8px 10px;border-radius:9px;border:1px dashed var(--dt-line);color:var(--dt-text3);font-size:12px;line-height:1.45}
 .dt-note code{font-family:var(--portal-font-mono,monospace)}
+.dt-feed{max-width:780px;margin:0 auto;padding:18px 24px 12px;display:flex;flex-direction:column;gap:10px}
+.dt-sep{align-self:center;color:var(--dt-text3);font-size:12px;padding:10px 0 2px}
+.dt-me{align-self:flex-end;max-width:78%;padding:10px 14px;border-radius:16px 16px 4px 16px;white-space:pre-wrap;line-height:1.5;overflow-wrap:anywhere;
+ background:var(--dt-user-bubble,var(--dt-sel));border:1px solid var(--dt-user-bubble-border,transparent)}
+.dt-thread{display:flex;flex-direction:column;gap:6px}
+.dt-thead{display:flex;align-items:center;gap:6px;color:var(--dt-text2);padding-left:18px;position:relative;background:none;border:0;font:inherit;cursor:pointer;text-align:left}
+.dt-thead:before{content:'';position:absolute;left:4px;top:9px;width:10px;height:12px;border-left:1.5px solid var(--dt-line);border-top:1.5px solid var(--dt-line);border-top-left-radius:8px}
+.dt-thead:hover span{text-decoration:underline}
+.dt-thead .dt-ring{width:12px;height:12px;margin:0;border-width:1.5px}
+.dt-event{display:flex;align-items:center;gap:6px;color:var(--dt-text3);font-size:12px;padding:2px 4px;flex-wrap:wrap}
+.dt-ask{border:1px solid var(--dt-needs);border-radius:12px;padding:10px 14px;display:grid;gap:6px;background:var(--dt-card)}
+.dt-ask small{color:var(--dt-text3)}
+.dt-spark{color:var(--dt-accent)}
+.dt-filegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;padding:4px 16px 16px}
+.dt-filegrid .dt-file{max-width:none}
 `
 
 function useStyle() {
@@ -489,7 +658,7 @@ function useStyle() {
   }, [])
 }
 
-/* ─── Components ─────────────────────────────────────────────────────────── */
+/* ─── Small components ───────────────────────────────────────────────────── */
 
 const icon = (name, extra) => jsx(Codicon, { name, ...extra })
 
@@ -505,21 +674,48 @@ function IconButton({ name, tip, onClick, disabled, on }) {
   return Tip ? jsx(Tip, { content: tip, children: button }) : button
 }
 
-function Ring({ status }) {
-  return jsx('div', { className: `dt-ring dt-st-${status}`, 'aria-label': LABEL[status] })
+const Ring = ({ status }) => jsx('div', { className: `dt-ring dt-st-${status}`, 'aria-label': LABEL[status] })
+
+const Spin = () => (GlyphSpinner ? jsx(GlyphSpinner, {}) : '…')
+
+function Markdown({ text }) {
+  const onClick = (event) => {
+    const link = event.target?.closest?.('a')
+    const href = link?.getAttribute?.('href') || ''
+    const match = href.match(/#duotask:(.+)$/)
+    if (!match) return
+    event.preventDefault()
+    event.stopPropagation()
+    openTask(decodeURIComponent(match[1]))
+  }
+  return jsx('div', {
+    onClickCapture: onClick,
+    children: MessageTextContent ? jsx(MessageTextContent, { text }) : jsx('pre', { children: text })
+  })
+}
+
+function Collapse({ text, open: start }) {
+  const [open, setOpen] = useState(Boolean(start))
+  const long = text.length > 700 || text.split('\n').length > 14
+  return jsxs(Fragment, {
+    children: [
+      jsx('div', { className: long && !open ? 'dt-clamp' : '', children: jsx(Markdown, { text }) }),
+      long ? jsx('button', { type: 'button', className: 'dt-more', onClick: () => setOpen(!open), children: open ? 'Show less' : 'Show more' }) : null
+    ]
+  })
 }
 
 function Files({ paths }) {
   if (!paths || !paths.length) return null
   return jsx('div', {
     className: 'dt-files',
-    children: paths.slice(0, 3).map((path) =>
+    children: paths.slice(0, 4).map((path) =>
       jsxs(
         'button',
         {
           type: 'button',
           className: 'dt-file',
-          title: path,
+          title: `${path}\nClick to show it in its folder`,
           onClick: (event) => {
             event.stopPropagation()
             ctx.os?.revealPath?.(path)
@@ -532,247 +728,10 @@ function Files({ paths }) {
   })
 }
 
-function Row({ row, selected, onPick }) {
-  const seen = useValue($seen)
-  const unseen = (row.status === 'review' || row.status === 'needs_input') && seen[row.task.id] !== row.task.revision
-  return jsxs('button', {
-    type: 'button',
-    className: 'dt-row' + (selected ? ' dt-on' : ''),
-    onClick: () => onPick(row.task.id),
-    children: [
-      jsx(Ring, { status: row.status }),
-      jsx('div', { className: 'dt-title', children: row.title }),
-      jsx('div', { className: 'dt-age', children: ago(row.task.updated_at) }),
-      jsxs('div', {
-        className: 'dt-sub',
-        children: [
-          jsx('span', { className: `dt-st dt-st-${row.status}`, children: LABEL[row.status] }),
-          row.line ? ` · ${row.line}` : ''
-        ]
-      }),
-      jsx(Files, { paths: row.task.files }),
-      unseen ? jsx('span', { className: 'dt-unseen' }) : null
-    ]
-  })
-}
-
-function Section({ name, label, rows, selected, onPick }) {
-  const [open, setOpen] = useState(name !== 'stopped')
-  if (!rows.length) return null
-  return jsxs(Fragment, {
-    children: [
-      jsxs('button', {
-        type: 'button',
-        className: 'dt-sec',
-        onClick: () => setOpen(!open),
-        children: [
-          label,
-          jsx('span', { className: 'dt-n', children: `· ${rows.length}` }),
-          icon(open ? 'chevron-down' : 'chevron-right')
-        ]
-      }),
-      open ? rows.map((row) => jsx(Row, { row, selected: selected === row.task.id, onPick }, row.task.id)) : null
-    ]
-  })
-}
-
-function Settings() {
-  const settings = useValue($settings)
-  const set = (change) => save('settings', $settings, { ...settings, ...change })
-  const toggle = (key, label) =>
-    jsxs('label', {
-      className: 'dt-setrow',
-      children: [
-        jsx('span', { children: label }),
-        Switch
-          ? jsx(Switch, { checked: settings[key], onCheckedChange: (value) => set({ [key]: value }) })
-          : jsx('input', { type: 'checkbox', checked: settings[key], onChange: (e) => set({ [key]: e.target.checked }) })
-      ]
-    })
-  return jsxs('div', {
-    className: 'dt-settings',
-    children: [
-      toggle('ai', 'AI titles and summaries (one short model call per changed chat)'),
-      toggle('notify', 'Tell me when a task needs me or is ready (while I am away)'),
-      jsxs('div', {
-        className: 'dt-setrow',
-        children: [
-          jsx('span', { children: 'Show chats from the last' }),
-          jsx('div', {
-            className: 'dt-days',
-            children: [1, 7, 30].map((days) =>
-              jsx(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dt-tab' + (settings.days === days ? ' dt-on' : ''),
-                  onClick: () => set({ days }),
-                  children: days === 1 ? 'day' : `${days} days`
-                },
-                days
-              )
-            )
-          })
-        ]
-      }),
-      jsx('button', {
-        type: 'button',
-        className: 'dt-link',
-        onClick: () => {
-          save('ai', $ai, {})
-          refresh()
-        },
-        children: 'Rewrite all summaries'
-      })
-    ]
-  })
-}
-
-function AddTask() {
+function Composer({ placeholder, onSend, children }) {
   const [text, setText] = useState('')
-  const [sending, setSending] = useState(false)
-  const submit = async () => {
-    if (!text.trim() || sending) return
-    setSending(true)
-    const ok = await addTask(text)
-    setSending(false)
-    if (ok) setText('')
-  }
-  return jsxs('div', {
-    className: 'dt-field',
-    children: [
-      icon('add'),
-      jsx('input', {
-        value: text,
-        placeholder: 'Add a task and Hermes starts on it',
-        onChange: (e) => setText(e.target.value),
-        onKeyDown: (e) => {
-          if (e.key === 'Enter') submit()
-        }
-      }),
-      sending && GlyphSpinner ? jsx(GlyphSpinner, {}) : jsx(IconButton, { name: 'newline', tip: 'Start task', onClick: submit, disabled: !text.trim() })
-    ]
-  })
-}
-
-function ListColumn({ rows, all, counts, selected, onPick, backend, loading, error, everything }) {
-  const tab = useValue($tab)
-  const query = useValue($query)
-  const [searching, setSearching] = useState(false)
-  const [settings, setSettings] = useState(false)
-  const busyAi = useValue($busyAi)
-  const writing = Object.keys(busyAi).length
-
-  const sections =
-    tab === 'done'
-      ? [['done', 'Done', rows]]
-      : SECTIONS.map(([name, label]) => [name, label, rows.filter((r) => r.status === name)])
-
-  return jsxs('div', {
-    className: 'dt-col dt-list',
-    children: [
-      jsxs('div', {
-        className: 'dt-head',
-        children: [
-          jsx('div', { className: 'dt-h1', children: 'Tasks' }),
-          writing ? jsx(Tip, { content: `Writing ${writing} summar${writing === 1 ? 'y' : 'ies'}…`, children: jsx('span', { className: 'dt-icon', children: jsx(GlyphSpinner, {}) }) }) : null,
-          jsx(IconButton, { name: 'search', tip: 'Search tasks', on: searching, onClick: () => { setSearching(!searching); if (searching) $query.set('') } }),
-          jsx(IconButton, { name: 'refresh', tip: 'Refresh', onClick: refresh }),
-          jsx(IconButton, { name: 'settings-gear', tip: 'DuoTask settings', on: settings, onClick: () => setSettings(!settings) })
-        ]
-      }),
-      jsx('div', {
-        className: 'dt-tabs',
-        children: TABS.map(([name, label]) =>
-          jsxs(
-            'button',
-            {
-              type: 'button',
-              className: 'dt-tab' + (tab === name ? ' dt-on' : ''),
-              onClick: () => $tab.set(name),
-              children: [label, counts[name] ? jsx('span', { className: 'dt-n', children: counts[name] }) : null]
-            },
-            name
-          )
-        )
-      }),
-      settings ? jsx(Settings, {}) : null,
-      searching
-        ? jsxs('div', {
-            className: 'dt-field',
-            children: [
-              icon('search'),
-              jsx('input', { autoFocus: true, value: query, placeholder: 'Search tasks', onChange: (e) => $query.set(e.target.value) })
-            ]
-          })
-        : null,
-      jsx(AddTask, {}),
-      backend === false
-        ? jsxs('div', {
-            className: 'dt-note',
-            children: [
-              'Showing a basic list. For statuses and details, turn on the DuoTask plugin with ',
-              jsx('code', { children: 'hermes plugins enable duotask' }),
-              ' and restart the gateway.'
-            ]
-          })
-        : null,
-      jsxs('div', {
-        className: 'dt-scroll',
-        children: [
-          tab !== 'done' && backend !== false ? jsx(EverythingRow, { selected: selected === EVERYTHING, id: everything, onPick }) : null,
-          loading && !all.length
-            ? jsx('div', { className: 'dt-empty', children: GlyphSpinner ? jsx(GlyphSpinner, {}) : 'Loading…' })
-            : error && !all.length
-              ? jsxs('div', { className: 'dt-empty', children: [jsx('b', { children: 'Could not read your chats' }), String(error.message || error)] })
-              : !rows.length
-                ? jsxs('div', {
-                    className: 'dt-empty',
-                    children: [
-                      jsx('b', { children: tab === 'done' ? 'Nothing marked done yet' : query ? 'No tasks match' : 'No tasks here' }),
-                      tab === 'done' ? 'Tick a task when you are happy with it.' : 'Add a task above, or start a chat.'
-                    ]
-                  })
-                : sections.map(([name, label, list]) => jsx(Section, { name, label, rows: list, selected, onPick }, name))
-        ]
-      })
-    ]
-  })
-}
-
-function Step({ step, last, clip }) {
-  if (step.role === 'user') {
-    return jsx('div', {
-      className: 'dt-step' + (last ? ' dt-last' : ''),
-      children: jsxs('div', {
-        children: [
-          jsx('div', { className: 'dt-who', children: step.steer ? 'You (while it worked)' : 'You' }),
-          jsx('div', { className: 'dt-ask' + (clip ? ' dt-clip' : ''), children: step.text })
-        ]
-      })
-    })
-  }
-  return jsx('div', {
-    className: 'dt-step' + (last ? ' dt-last' : ''),
-    children: jsxs('div', {
-      children: [
-        jsx('div', { className: 'dt-who', children: 'Hermes' }),
-        clip
-          ? jsx('div', { className: 'dt-ask dt-clip', children: firstSentence(step.text) })
-          : jsx('div', {
-              className: 'dt-bubble',
-              children: MessageTextContent ? jsx(MessageTextContent, { text: step.text }) : jsx('pre', { children: step.text })
-            })
-      ]
-    })
-  })
-}
-
-function Reply({ task }) {
-  const [text, setText] = useState('')
-  const [sending, setSending] = useState(false)
+  const [busy, setBusy] = useState(false)
   const box = useRef(null)
-  useEffect(() => setText(''), [task.id])
   useEffect(() => {
     const el = box.current
     if (!el) return
@@ -780,231 +739,291 @@ function Reply({ task }) {
     el.style.height = Math.min(el.scrollHeight, 160) + 'px'
   }, [text])
   const submit = async () => {
-    if (!text.trim() || sending) return
-    setSending(true)
-    const ok = await reply(task, text)
-    setSending(false)
+    if (!text.trim() || busy) return
+    setBusy(true)
+    const ok = await onSend(text)
+    setBusy(false)
     if (ok) setText('')
   }
-  return jsx('div', {
-    className: 'dt-compose',
-    children: jsxs('div', {
-      className: 'dt-field',
-      children: [
-        jsx('textarea', {
-          ref: box,
-          rows: 1,
-          value: text,
-          placeholder: 'Reply to task',
-          onChange: (e) => setText(e.target.value),
-          onKeyDown: (e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
-              e.preventDefault()
-              submit()
-            }
-          }
-        }),
-        sending && GlyphSpinner
-          ? jsx('span', { className: 'dt-icon', children: jsx(GlyphSpinner, {}) })
-          : jsx(IconButton, { name: 'send', tip: 'Send (Enter)', onClick: submit, disabled: !text.trim() })
-      ]
-    })
-  })
-}
-
-function Detail({ row, index, total, onStep, onBack, narrow }) {
-  const ai = useValue($ai)[row.task.id]
-  const [expanded, setExpanded] = useState(false)
-  useEffect(() => setExpanded(false), [row.task.id])
-  const query = useQuery({
-    queryKey: [...KEY, 'task', row.task.id, row.task.revision],
-    queryFn: () => fetchTask(row.task.id),
-    refetchInterval: row.status === 'working' ? 5000 : false,
-    retry: 0
-  })
-  const steps = query.data?.steps || []
-  const lastUser = steps.map((s) => s.role).lastIndexOf('user')
-  const recent = lastUser >= 0 ? steps.slice(lastUser) : steps.slice(-1)
-  const earlier = lastUser >= 0 ? steps.slice(0, lastUser) : steps.slice(0, -1)
-  const done = row.status === 'done'
-
   return jsxs('div', {
-    className: 'dt-col',
+    className: 'dt-compose',
     children: [
+      children,
       jsxs('div', {
-        className: 'dt-bar',
+        className: 'dt-field',
         children: [
-          narrow ? jsx('span', { className: 'dt-back', children: jsx(IconButton, { name: 'arrow-left', tip: 'Back to tasks', onClick: onBack }) }) : null,
-          jsx('span', { className: 'dt-count', children: `${index + 1} of ${total}` }),
-          jsx(IconButton, { name: 'chevron-left', tip: 'Previous task', disabled: index <= 0, onClick: () => onStep(-1) }),
-          jsx(IconButton, { name: 'chevron-right', tip: 'Next task', disabled: index >= total - 1, onClick: () => onStep(1) }),
-          jsx(IconButton, { name: 'comment-discussion', tip: 'Open chat', onClick: () => openChat(row.task) }),
-          jsx(IconButton, { name: done ? 'issue-reopened' : 'check', tip: done ? 'Move back to tasks' : 'Mark done', on: done, onClick: () => toggleDone(row.task) })
+          jsx('textarea', {
+            ref: box,
+            rows: 1,
+            value: text,
+            placeholder,
+            onChange: (e) => setText(e.target.value),
+            onKeyDown: (e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
+                e.preventDefault()
+                submit()
+              }
+            }
+          }),
+          busy
+            ? jsx('span', { className: 'dt-icon', children: jsx(Spin, {}) })
+            : jsx(IconButton, { name: 'send', tip: 'Send (Enter)', onClick: submit, disabled: !text.trim() })
         ]
-      }),
-      jsx('div', {
-        className: 'dt-detail',
-        children: jsxs('div', {
-          className: 'dt-inner',
-          children: [
-            jsx('h1', { className: 'dt-dh', children: row.title }),
-            ai?.summary ? jsx('p', { className: 'dt-sum', children: ai.summary }) : null,
-            jsxs('div', {
-              className: 'dt-meta',
-              children: [
-                jsx('span', { className: `dt-st dt-st-${row.status}`, children: LABEL[row.status] }),
-                '·',
-                jsx('span', { children: `Updated ${ago(row.task.updated_at) === 'now' ? 'just now' : ago(row.task.updated_at) + ' ago'}` }),
-                '·',
-                jsxs('button', { type: 'button', className: 'dt-link', onClick: () => openChat(row.task), children: [icon('comment'), 'Open chat'] }),
-                row.task.cwd ? jsxs(Fragment, { children: ['·', jsx('span', { title: row.task.cwd, children: fileName(row.task.cwd) })] }) : null
-              ]
-            }),
-            jsx(Files, { paths: row.task.files }),
-            query.isLoading
-              ? jsx('div', { className: 'dt-working', children: GlyphSpinner ? jsx(GlyphSpinner, {}) : 'Loading…' })
-              : query.error
-                ? jsx('div', {
-                    className: 'dt-steps',
-                    children: jsx(Step, { step: { role: 'assistant', text: row.task.last_reply || 'No reply yet.' }, last: true })
-                  })
-                : jsxs('div', {
-                    className: 'dt-steps',
-                    children: [
-                      earlier.length
-                        ? jsxs('button', {
-                            type: 'button',
-                            className: 'dt-earlier',
-                            onClick: () => setExpanded(!expanded),
-                            children: [icon(expanded ? 'chevron-down' : 'chevron-right'), `${earlier.length} earlier step${earlier.length === 1 ? '' : 's'}`]
-                          })
-                        : null,
-                      expanded ? earlier.map((step, i) => jsx(Step, { step, clip: true }, 'e' + i)) : null,
-                      recent.map((step, i) => jsx(Step, { step, last: i === recent.length - 1 && row.status !== 'working' }, 'r' + i)),
-                      row.status === 'working'
-                        ? jsxs('div', { className: 'dt-working', children: [GlyphSpinner ? jsx(GlyphSpinner, {}) : null, row.line] })
-                        : null
-                    ]
-                  })
-          ]
-        })
-      }),
-      jsx(Reply, { task: row.task })
-    ]
-  })
-}
-
-/* ─── Everything: DuoTask's own chat ─────────────────────────────────────── */
-
-const KICKOFF = `You are DuoTask, my task partner inside Hermes. This chat is our "Everything" thread: I come here to ask what is going on across all my other Hermes chats.
-Use the duotask tools (duotask_list, duotask_read, duotask_mark_done) and follow the duotask skill. Keep answers short and plain and lead with what needs me. Only mark a task done when I ask or say yes.
-
-Start now with a short brief: what needs me, what is ready for me to review, and what still looks like it is working.`
-
-const CHIPS = ["What's ongoing?", 'What needs me?', 'Summarise today', 'What got done this week?']
-
-let creating = null
-
-async function ensureEverything(id) {
-  if (id) return id
-  if (creating) return creating
-  creating = (async () => {
-    const created = unwrap(await host.request('session.create', { title: 'DuoTask' }))
-    const sid = created.session_id
-    await ctx.rest('/everything', { method: 'POST', body: { id: sid } }).catch(() => null)
-    unwrap(await host.request('prompt.submit', { session_id: sid, text: KICKOFF, display_kind: 'hidden' }))
-    queryClient.setQueriesData({ queryKey: [...KEY, 'tasks'] }, (old) => (old ? { ...old, everything: sid } : old))
-    return sid
-  })()
-  try {
-    return await creating
-  } finally {
-    creating = null
-    setTimeout(refresh, 1200)
-  }
-}
-
-async function talk(id, text) {
-  try {
-    if (!id) {
-      const sid = await ensureEverything(null)
-      if (text.trim()) unwrap(await host.request('prompt.submit', { session_id: sid, text: text.trim() }))
-      return true
-    }
-    return await reply({ id, quiet: true }, text)
-  } catch (err) {
-    host.notifyError?.(err, 'Could not reach DuoTask.')
-    return false
-  }
-}
-
-function EverythingRow({ selected, id, onPick }) {
-  const working = useValue($working)
-  const busy = Boolean(id && working[runtime(id)])
-  return jsxs('button', {
-    type: 'button',
-    className: 'dt-row dt-every' + (selected ? ' dt-on' : ''),
-    onClick: () => onPick(EVERYTHING),
-    children: [
-      jsx('div', { className: 'dt-spark', children: icon('sparkle') }),
-      jsx('div', { className: 'dt-title', children: 'Everything' }),
-      jsx('div', { className: 'dt-age', children: busy ? jsx(GlyphSpinner, {}) : null }),
-      jsx('div', {
-        className: 'dt-sub',
-        children: busy ? 'DuoTask is answering…' : id ? 'Ask DuoTask about all your chats' : 'Start a chat that can see all your tasks'
       })
     ]
   })
 }
 
-function Bubble({ step }) {
-  if (step.role === 'user') return jsx('div', { className: 'dt-me', children: jsx('div', { children: step.text }) })
-  return jsx('div', {
-    className: 'dt-bubble dt-them',
-    children: MessageTextContent ? jsx(MessageTextContent, { text: step.text }) : jsx('pre', { children: step.text })
+/* ─── Left column ────────────────────────────────────────────────────────── */
+
+function Settings() {
+  const s = useValue($settings)
+  const toggle = (key, label) =>
+    jsxs('label', {
+      className: 'dt-setrow',
+      children: [
+        jsx('span', { children: label }),
+        Switch
+          ? jsx(Switch, { checked: Boolean(s[key]), onCheckedChange: (value) => saveSettings({ [key]: value }) })
+          : jsx('input', { type: 'checkbox', checked: Boolean(s[key]), onChange: (e) => saveSettings({ [key]: e.target.checked }) })
+      ]
+    })
+  return jsxs('div', {
+    className: 'dt-settings',
+    children: [
+      toggle('brief', 'Morning brief'),
+      s.brief
+        ? jsxs('label', {
+            className: 'dt-setrow',
+            children: [jsx('span', { children: 'Brief at' }), jsx('input', { type: 'time', value: s.briefAt, onChange: (e) => saveSettings({ briefAt: e.target.value || '08:00' }) })]
+          })
+        : null,
+      toggle('follow', 'Send safe follow-ups by itself'),
+      toggle('ai', 'AI plan cards'),
+      toggle('notify', 'Notify me when work comes back'),
+      jsxs('div', {
+        className: 'dt-setrow',
+        children: [
+          jsx('span', { children: 'Tasks from the last' }),
+          ...[1, 7, 30].map((days) =>
+            jsx('button', { type: 'button', className: 'dt-tab' + (s.days === days ? ' dt-on' : ''), onClick: () => saveSettings({ days }), children: days === 1 ? '1d' : `${days}d` }, days)
+          )
+        ]
+      }),
+      jsx('button', { type: 'button', className: 'dt-link', onClick: () => runBrief(true), children: 'Write a brief now' })
+    ]
   })
 }
 
-function EverythingView({ id, onBack, narrow }) {
-  const working = useValue($working)
-  const stream = useValue($stream)
-  const sid = id ? runtime(id) : null
-  const busy = Boolean(sid && working[sid])
-  const [text, setText] = useState('')
-  const [sending, setSending] = useState(false)
-  const end = useRef(null)
-  const query = useQuery({
-    queryKey: [...KEY, 'everything', id],
-    queryFn: () => fetchTask(id),
-    enabled: Boolean(id),
-    refetchInterval: busy ? 3000 : 20000,
-    retry: 0
-  })
-  const steps = query.data?.steps || []
-  const live = sid ? stream[sid] : ''
-  useEffect(() => {
-    end.current?.scrollIntoView?.({ block: 'end' })
-  }, [steps.length, live, busy])
-
-  const send = async (words) => {
-    const body = (words ?? text).trim()
-    if (sending || (!body && id)) return
-    setSending(true)
-    const ok = await talk(id, body)
-    setSending(false)
-    if (ok && words === undefined) setText('')
-    setTimeout(() => queryClient.invalidateQueries({ queryKey: [...KEY, 'everything'] }), 800)
-  }
-
-  const intro = jsxs('div', {
-    className: 'dt-empty',
+function Nav({ rows, counts }) {
+  const view = useValue($view)
+  const [settings, setSettings] = useState(false)
+  const item = (name, glyph, label, badge) =>
+    jsxs('button', {
+      type: 'button',
+      className: 'dt-navi' + (view === name ? ' dt-on' : ''),
+      onClick: () => $view.set(name),
+      children: [icon(glyph), label, badge ? jsx('span', { className: 'dt-badge', children: badge }) : null]
+    })
+  const sessions = rows.filter((r) => r.status === 'working' || r.status === 'stopped' || r.status === 'needs_input').slice(0, 6)
+  return jsxs('div', {
+    className: 'dt-col dt-nav',
     children: [
-      jsx('div', { className: 'dt-spark dt-big', children: icon('sparkle') }),
-      jsx('b', { children: 'Your DuoTask chat' }),
-      'Ask what is ongoing, what needs you, or for a summary of today. It reads all your recent chats and can tick tasks off when you say so.',
-      jsx('button', { type: 'button', className: 'dt-start', disabled: sending, onClick: () => send(''), children: sending ? 'Starting…' : 'Start with a brief' })
+      jsxs('div', { className: 'dt-brand', children: [jsx('span', { className: 'dt-mark', children: icon('sparkle') }), 'DuoTask'] }),
+      item('everything', 'layers', 'Everything'),
+      item('tasks', 'checklist', 'Tasks', counts.needs ? `${counts.needs} need you` : ''),
+      item('files', 'files', 'Files'),
+      jsx('div', { className: 'dt-navh', children: 'Sessions' }),
+      sessions.length
+        ? sessions.map((r) =>
+            jsxs(
+              'button',
+              {
+                type: 'button',
+                className: 'dt-sess',
+                title: 'Open this chat',
+                onClick: () => openChat(r.task.id),
+                children: [icon('code'), jsx('b', { children: r.title }), jsx('span', { children: `${LABEL[r.status]} · ${agoLong(r.task.updated_at)}` })]
+              },
+              r.task.id
+            )
+          )
+        : jsx('div', { className: 'dt-event', children: 'Nothing running right now.' }),
+      jsxs('div', {
+        className: 'dt-navfoot',
+        children: [
+          settings ? jsx(Settings, {}) : null,
+          jsxs('button', { type: 'button', className: 'dt-navi' + (settings ? ' dt-on' : ''), onClick: () => setSettings(!settings), children: [icon('settings-gear'), 'Settings'] })
+        ]
+      })
     ]
   })
+}
+
+/* ─── Everything feed ────────────────────────────────────────────────────── */
+
+/** Group feed items into blocks: date separators, and runs of updates from the same task under one header. */
+function groupFeed(items) {
+  const blocks = []
+  let lastAt = 0
+  let lastDay = ''
+  items.forEach((item) => {
+    const day = new Date(item.at * 1000).toDateString()
+    if (day !== lastDay || item.at - lastAt > 45 * 60) {
+      blocks.push({ kind: 'sep', id: 'sep' + item.id, at: item.at, label: `${dayLabel(item.at)} ${clock(item.at)}` })
+      lastDay = day
+    }
+    lastAt = item.at
+    const prev = blocks[blocks.length - 1]
+    if ((item.kind === 'update' || item.kind === 'followup') && prev?.kind === 'thread' && prev.task === item.task) prev.items.push(item)
+    else if (item.kind === 'update' || item.kind === 'followup') blocks.push({ kind: 'thread', id: 't' + item.id, task: item.task, title: item.title, items: [item] })
+    else blocks.push(item)
+  })
+  return blocks
+}
+
+function Thread({ block, byId }) {
+  const row = byId[block.task]
+  const title = row?.title || block.title || 'A chat'
+  return jsxs('div', {
+    className: 'dt-thread',
+    children: [
+      jsxs('button', {
+        type: 'button',
+        className: 'dt-thead',
+        onClick: () => openTask(block.task),
+        children: [jsx(Ring, { status: row?.status || 'review' }), jsx('span', { children: title })]
+      }),
+      ...block.items.map((item) =>
+        item.kind === 'followup'
+          ? jsxs('div', { className: 'dt-event', children: [icon('reply'), `${item.auto ? 'DuoTask followed up' : 'You followed up'}: “${firstSentence(item.text)}”`] }, item.id)
+          : jsxs('div', { className: 'dt-bubble', children: [jsx(Collapse, { text: bodyOf(item.text) }), jsx(Files, { paths: item.files })] }, item.id)
+      )
+    ]
+  })
+}
+
+function Proposal({ p, byId }) {
+  const row = byId[p.task]
+  const [busy, setBusy] = useState(false)
+  return jsxs('div', {
+    className: 'dt-ask',
+    children: [
+      jsx('div', {
+        children:
+          p.kind === 'new'
+            ? 'DuoTask wants to start a new task:'
+            : jsxs(Fragment, { children: ['DuoTask wants to send this into ', jsx('button', { type: 'button', className: 'dt-link', onClick: () => openTask(p.task), children: row?.title || 'a task' }), ':'] })
+      }),
+      jsx('div', { children: `“${p.message}”` }),
+      p.reason ? jsx('small', { children: p.reason }) : null,
+      jsxs('div', {
+        className: 'dt-actions',
+        children: [
+          jsxs('button', {
+            type: 'button',
+            className: 'dt-btn dt-primary',
+            disabled: busy,
+            onClick: async () => {
+              setBusy(true)
+              await runProposal(p, true)
+              setBusy(false)
+            },
+            children: [busy ? jsx(Spin, {}) : icon('check'), 'Do it']
+          }),
+          jsx('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: () => dismiss(p), children: 'Dismiss' })
+        ]
+      })
+    ]
+  })
+}
+
+const CHIPS = ["What's ongoing?", 'What needs me?', 'Summarise today', 'What got done this week?']
+
+function Feed({ byId, data, split }) {
+  const days = useValue($feedDays)
+  const live = useValue($live)
+  const stream = useValue($stream)
+  const feed = useQuery({ queryKey: [...KEY, 'feed', days], queryFn: () => fetchFeed(days), refetchInterval: 10000, retry: 1 })
+  const items = feed.data?.items || []
+  const today = data?.days?.[todayKey()]
+  const busy = Boolean(today && (live[today] === 'working' || live[today] === 'streaming' || live[today] === 'starting'))
+  const blocks = useMemo(() => groupFeed(items), [items])
+  const asks = (data?.proposals || []).filter((p) => p.needs_ok)
+  const end = useRef(null)
+  const [starting, setStarting] = useState(false)
+  useEffect(() => {
+    end.current?.scrollIntoView?.({ block: 'end' })
+  }, [items.length, busy, stream[today]])
+
+  const body = feed.isLoading
+    ? jsx('div', { className: 'dt-empty', children: jsx(Spin, {}) })
+    : feed.error
+      ? jsxs('div', { className: 'dt-empty', children: [jsx('b', { children: 'The feed could not load' }), String(feed.error.message || feed.error)] })
+      : jsxs('div', {
+          className: 'dt-feed',
+          children: [
+            jsx('button', { type: 'button', className: 'dt-more', style: { alignSelf: 'center' }, onClick: () => $feedDays.set(days + 4), children: 'Show earlier' }),
+            !items.length
+              ? jsxs('div', {
+                  className: 'dt-empty',
+                  children: [
+                    jsx('div', { className: 'dt-spark', style: { fontSize: 26 }, children: icon('sparkle') }),
+                    jsx('b', { children: 'Everything starts here' }),
+                    'Updates from all your chats land in this feed. Ask DuoTask what is going on, or start with a brief.'
+                  ]
+                })
+              : null,
+            ...blocks.map((b) => {
+              if (b.kind === 'sep') return jsx('div', { className: 'dt-sep', children: b.label }, b.id)
+              if (b.kind === 'thread') return jsx(Thread, { block: b, byId }, b.id)
+              if (b.kind === 'me') return jsx('div', { className: 'dt-me', children: b.text }, b.id)
+              if (b.kind === 'duo' && /^ready\.?$/i.test(b.text.trim())) return null
+              if (b.kind === 'duo') return jsxs('div', { className: 'dt-bubble', children: [jsx(Collapse, { text: bodyOf(b.text) }), jsx(Files, { paths: b.files })] }, b.id)
+              if (b.kind === 'started')
+                return jsxs(
+                  'div',
+                  {
+                    className: 'dt-event',
+                    children: [
+                      icon('play-circle'),
+                      'Started ',
+                      jsx('button', { type: 'button', className: 'dt-link', onClick: () => openTask(b.task), children: byId[b.task]?.title || b.title || 'a task' }),
+                      b.cwd ? ` · ${fileName(b.cwd)}` : '',
+                      ' · ',
+                      jsx('button', { type: 'button', className: 'dt-link', onClick: () => openChat(b.task), children: 'Open session' })
+                    ]
+                  },
+                  b.id
+                )
+              return null
+            }),
+            busy
+              ? jsxs('div', {
+                  className: 'dt-bubble',
+                  children: [stream[today] ? jsx(Markdown, { text: bodyOf(stream[today]) }) : null, jsxs('div', { className: 'dt-working', children: [jsx(Spin, {}), stream[today] ? '' : 'Looking through your chats…'] })]
+                })
+              : null,
+            ...asks.map((p) => jsx(Proposal, { p, byId }, p.pid)),
+            !today && !busy
+              ? jsx('div', {
+                  style: { alignSelf: 'center' },
+                  children: jsxs('button', {
+                    type: 'button',
+                    className: 'dt-btn',
+                    disabled: starting,
+                    onClick: async () => {
+                      setStarting(true)
+                      await runBrief(true)
+                      setStarting(false)
+                    },
+                    children: [starting ? jsx(Spin, {}) : icon('sparkle'), "Start today's brief"]
+                  })
+                })
+              : null,
+            jsx('div', { ref: end })
+          ]
+        })
 
   return jsxs('div', {
     className: 'dt-col',
@@ -1012,144 +1031,362 @@ function EverythingView({ id, onBack, narrow }) {
       jsxs('div', {
         className: 'dt-bar',
         children: [
-          narrow ? jsx(IconButton, { name: 'arrow-left', tip: 'Back to tasks', onClick: onBack }) : null,
-          jsx('span', { className: 'dt-bar-title', children: 'Everything' }),
-          id ? jsx(IconButton, { name: 'comment-discussion', tip: 'Open as a normal chat', onClick: () => openChat({ id }) }) : null
+          jsx('div', { className: 'dt-bar-title', children: 'Everything' }),
+          busy ? jsx('span', { className: 'dt-icon', children: jsx(Spin, {}) }) : null,
+          split ? null : jsx(IconButton, { name: 'checklist', tip: 'Show tasks', onClick: () => $view.set('tasks') })
         ]
       }),
-      jsx('div', {
-        className: 'dt-detail',
-        children: !id
-          ? intro
-          : jsxs('div', {
-              className: 'dt-inner dt-thread',
-              children: [
-                ...steps.map((step, i) => jsx(Bubble, { step }, i)),
-                busy
-                  ? jsxs('div', {
-                      className: 'dt-bubble dt-them',
-                      children: [
-                        live ? (MessageTextContent ? jsx(MessageTextContent, { text: live }) : jsx('pre', { children: live })) : null,
-                        jsxs('div', { className: 'dt-working', children: [jsx(GlyphSpinner, {}), live ? '' : 'Looking through your chats…'] })
-                      ]
-                    })
-                  : null,
-                jsx('div', { ref: end })
-              ]
-            })
-      }),
-      id
-        ? jsxs('div', {
-            className: 'dt-compose',
-            children: [
-              busy
-                ? null
-                : jsx('div', {
-                    className: 'dt-chips',
-                    children: CHIPS.map((chip) => jsx('button', { type: 'button', className: 'dt-chip', onClick: () => send(chip), children: chip }, chip))
-                  }),
-              jsxs('div', {
-                className: 'dt-field',
-                children: [
-                  jsx('textarea', {
-                    rows: 1,
-                    value: text,
-                    placeholder: 'Message DuoTask',
-                    onChange: (e) => setText(e.target.value),
-                    onKeyDown: (e) => {
-                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
-                        e.preventDefault()
-                        send()
-                      }
-                    }
-                  }),
-                  sending
-                    ? jsx('span', { className: 'dt-icon', children: jsx(GlyphSpinner, {}) })
-                    : jsx(IconButton, { name: 'send', tip: 'Send (Enter)', onClick: () => send(), disabled: !text.trim() })
-                ]
-              })
-            ]
-          })
-        : null
+      jsx('div', { className: 'dt-detail', children: body }),
+      jsx(Composer, {
+        placeholder: 'Message DuoTask',
+        onSend: talk,
+        children: busy
+          ? null
+          : jsx('div', { className: 'dt-chips', children: CHIPS.map((c) => jsx('button', { type: 'button', className: 'dt-chip', onClick: () => talk(c), children: c }, c)) })
+      })
     ]
   })
 }
 
-function Page() {
-  useStyle()
-  const settings = useValue($settings)
-  const working = useValue($working)
-  const ai = useValue($ai)
-  const pending = useValue($pending)
-  const busy = useValue(host.state.busyBySession) || {}
+/* ─── Tasks list ─────────────────────────────────────────────────────────── */
+
+function Row({ row, selected }) {
+  const planning = useValue($planning)[row.task.id]
+  return jsxs('button', {
+    type: 'button',
+    className: 'dt-row' + (selected ? ' dt-on' : ''),
+    onClick: () => openTask(row.task.id),
+    children: [
+      jsx(Ring, { status: row.status }),
+      jsx('div', { className: 'dt-title', children: row.title }),
+      jsx('div', { className: 'dt-age', children: planning ? jsx(Spin, {}) : ago(row.task.updated_at) }),
+      jsxs('div', {
+        className: 'dt-sub',
+        children: [jsx('span', { className: `dt-st dt-st-${row.status}`, children: row.status === 'waiting' && row.task.waiting_on ? `Waiting on ${row.task.waiting_on}` : LABEL[row.status] }), row.line && row.status !== 'waiting' ? ` · ${row.line}` : '']
+      }),
+      row.card.next && row.status !== 'done' ? jsx('div', { className: 'dt-next', children: `Next: ${row.card.next}` }) : null,
+      jsx(Files, { paths: row.task.files })
+    ]
+  })
+}
+
+function Section({ name, label, rows, selected }) {
+  const [open, setOpen] = useState(name !== 'snoozed' && name !== 'stopped')
+  if (!rows.length) return null
+  return jsxs(Fragment, {
+    children: [
+      jsxs('button', {
+        type: 'button',
+        className: 'dt-sec',
+        onClick: () => setOpen(!open),
+        children: [label, jsx('span', { className: 'dt-n', children: `· ${rows.length}` }), icon(open ? 'chevron-down' : 'chevron-right')]
+      }),
+      open ? rows.map((row) => jsx(Row, { row, selected: selected === row.task.id }, row.task.id)) : null
+    ]
+  })
+}
+
+function AddTask() {
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submit = async () => {
+    if (!text.trim() || busy) return
+    setBusy(true)
+    try {
+      const id = await addTask(text)
+      host.notify({ kind: 'success', message: 'Task started.' })
+      setText('')
+      if (id) openTask(id)
+    } catch (err) {
+      host.notifyError?.(err, 'Could not start the task.')
+    }
+    setBusy(false)
+  }
+  return jsxs('div', {
+    className: 'dt-field',
+    children: [
+      icon('add'),
+      jsx('input', { value: text, placeholder: 'Add a task and Hermes starts on it', onChange: (e) => setText(e.target.value), onKeyDown: (e) => e.key === 'Enter' && submit() }),
+      busy ? jsx('span', { className: 'dt-icon', children: jsx(Spin, {}) }) : jsx(IconButton, { name: 'newline', tip: 'Start task', onClick: submit, disabled: !text.trim() })
+    ]
+  })
+}
+
+function filterRows(all, tab, words) {
+  return all
+    .filter((r) => (tab === 'done' ? r.status === 'done' : tab === 'needs' ? r.status === 'needs_input' : r.status !== 'done'))
+    .filter((r) => !words || `${r.title} ${r.line} ${r.task.title}`.toLowerCase().includes(words))
+}
+
+const orderRows = (rows, tab) => (tab === 'done' ? rows : SECTIONS.flatMap(([name]) => rows.filter((r) => r.status === name)))
+
+function TaskList({ all, counts, loading, error, backend }) {
   const tab = useValue($tab)
   const query = useValue($query)
   const selected = useValue($selected)
-  const viewport = useValue(host.state.viewport)
-  const narrow = Boolean(viewport?.narrow) || (viewport?.width || 1200) < 900
-
-  const tasks = useQuery({
-    queryKey: [...KEY, 'tasks', settings.days],
-    queryFn: () => fetchTasks(settings.days),
-    refetchInterval: 12000,
-    retry: 1
+  const [searching, setSearching] = useState(false)
+  const rows = filterRows(all, tab, query.trim().toLowerCase())
+  const sections = tab === 'done' ? [['done', 'Resolved', rows]] : SECTIONS.map(([name, label]) => [name, label, rows.filter((r) => r.status === name)])
+  return jsxs('div', {
+    className: 'dt-col',
+    children: [
+      jsxs('div', {
+        className: 'dt-head',
+        children: [
+          jsx('div', { className: 'dt-h1', children: 'Tasks' }),
+          jsx(IconButton, { name: 'search', tip: 'Search tasks', on: searching, onClick: () => { setSearching(!searching); if (searching) $query.set('') } }),
+          jsx(IconButton, { name: 'refresh', tip: 'Refresh', onClick: refresh })
+        ]
+      }),
+      jsx('div', {
+        className: 'dt-tabs',
+        children: TABS.map(([name, label]) =>
+          jsxs('button', { type: 'button', className: 'dt-tab' + (tab === name ? ' dt-on' : ''), onClick: () => $tab.set(name), children: [label, counts[name] ? jsx('span', { className: 'dt-n', children: counts[name] }) : null] }, name)
+        )
+      }),
+      searching
+        ? jsxs('div', { className: 'dt-field', children: [icon('search'), jsx('input', { autoFocus: true, value: query, placeholder: 'Search tasks', onChange: (e) => $query.set(e.target.value) })] })
+        : null,
+      jsx(AddTask, {}),
+      backend === false
+        ? jsxs('div', { className: 'dt-note', children: ['Turn on the DuoTask plugin with ', jsx('code', { children: 'hermes plugins enable duotask' }), ' and restart the gateway.'] })
+        : null,
+      jsx('div', {
+        className: 'dt-scroll',
+        children:
+          loading && !all.length
+            ? jsx('div', { className: 'dt-empty', children: jsx(Spin, {}) })
+            : error && !all.length
+              ? jsxs('div', { className: 'dt-empty', children: [jsx('b', { children: 'Could not read your chats' }), String(error.message || error)] })
+              : !rows.length
+                ? jsxs('div', { className: 'dt-empty', children: [jsx('b', { children: tab === 'done' ? 'Nothing resolved yet' : query ? 'No tasks match' : 'No tasks here' }), tab === 'done' ? 'Mark a task done when you are happy with it.' : 'Add a task above, or start a chat.'] })
+                : sections.map(([name, label, list]) => jsx(Section, { name, label, rows: list, selected }, name))
+      })
+    ]
   })
-  const list = tasks.data?.tasks || []
+}
 
-  const all = useMemo(() => {
-    const live = { ai, pending, busy, working }
-    return list.map((task) => {
-      const status = statusOf(task, live)
-      const card = ai[task.id]?.rev === task.revision ? ai[task.id] : ai[task.id]?.title ? { title: ai[task.id].title } : null
-      return { task, status, title: titleOf(task, card), line: lineOf(task, status, card) }
-    })
-  }, [list, ai, pending, busy, working])
+/* ─── Task panel ─────────────────────────────────────────────────────────── */
+
+function PlanSteps({ row, steps, latest, working }) {
+  const [open, setOpen] = useState(false)
+  useEffect(() => setOpen(false), [row.task.id])
+  const done = steps.filter((s) => s.done)
+  const todo = steps.filter((s) => !s.done)
+  const current = row.status === 'working' || row.status === 'needs_input' ? todo[0] || done[done.length - 1] : done[done.length - 1] || todo[0]
+  const earlier = done.filter((s) => s !== current)
+  const later = todo.filter((s) => s !== current)
+  const stepRow = (s, cls, glyph) => jsxs('div', { className: `dt-step ${cls}`, children: [glyph, s.name] }, s.name + cls)
+  return jsxs('div', {
+    className: 'dt-steps',
+    children: [
+      earlier.length
+        ? jsxs('button', { type: 'button', className: 'dt-earlier', onClick: () => setOpen(!open), children: [icon(open ? 'chevron-down' : 'chevron-right'), `${earlier.length} earlier step${earlier.length === 1 ? '' : 's'} · What Hermes did`] })
+        : null,
+      open ? earlier.map((s) => stepRow(s, 'dt-done', icon('pass'))) : null,
+      current ? stepRow(current, 'dt-cur', working ? jsx(Spin, {}) : current.done ? icon('pass-filled') : icon('circle-large-outline')) : null,
+      latest ? jsxs('div', { className: 'dt-bubble', children: [jsx(Collapse, { text: bodyOf(latest) }), jsx(Files, { paths: row.task.files })] }) : null,
+      later.map((s) => stepRow(s, 'dt-todo', icon('circle-large-outline')))
+    ]
+  })
+}
+
+function Overview({ row }) {
+  const planning = useValue($planning)[row.task.id]
+  const working = row.status === 'working'
+  const steps = row.card.steps.length ? row.card.steps : (row.task.asks || []).slice(-5).map((a, i, list) => ({ name: firstSentence(a).slice(0, 80), done: i < list.length - 1 || row.status === 'review' }))
+  return jsxs('div', {
+    className: 'dt-inner',
+    children: [
+      jsx('h1', { className: 'dt-dh', children: row.title }),
+      row.card.summary ? jsx('p', { className: 'dt-sum', children: row.card.summary }) : planning ? jsxs('p', { className: 'dt-sum', children: [jsx(Spin, {}), ' Writing the plan card…'] }) : null,
+      jsxs('div', {
+        className: 'dt-meta',
+        children: [
+          jsx('span', { className: `dt-st dt-st-${row.status}`, children: row.status === 'waiting' && row.task.waiting_on ? `Waiting on ${row.task.waiting_on}` : LABEL[row.status] }),
+          '·',
+          jsx('span', { children: `Updated ${agoLong(row.task.updated_at)}` }),
+          '·',
+          jsxs('button', { type: 'button', className: 'dt-link', onClick: () => $mode.set('chat'), children: [icon('comment'), 'Open chat'] }),
+          row.task.cwd ? jsxs(Fragment, { children: ['·', jsx('span', { title: row.task.cwd, children: fileName(row.task.cwd) })] }) : null
+        ]
+      }),
+      row.card.goal ? jsxs('p', { className: 'dt-goal', children: [jsx('b', { children: 'Goal' }), row.card.goal] }) : null,
+      row.card.note ? jsxs('p', { className: 'dt-goal', children: [jsx('b', { children: 'Note' }), row.card.note] }) : null,
+      jsx(PlanSteps, { row, steps, latest: working ? '' : row.task.last_reply, working }),
+      working ? jsxs('div', { className: 'dt-working', children: [jsx(Spin, {}), row.line] }) : null,
+      jsx('div', {
+        className: 'dt-actions',
+        children:
+          row.status === 'done'
+            ? jsxs('button', { type: 'button', className: 'dt-btn', onClick: () => toggleDone(row.task), children: [icon('issue-reopened'), 'Reopen'] })
+            : working
+              ? null
+              : jsxs('button', { type: 'button', className: 'dt-btn', onClick: () => toggleDone(row.task), children: [icon('check'), 'Mark as done'] })
+      })
+    ]
+  })
+}
+
+function ChatView({ row }) {
+  const stream = useValue($stream)[row.task.id]
+  const working = row.status === 'working'
+  const query = useQuery({ queryKey: [...KEY, 'task', row.task.id, row.task.revision], queryFn: () => fetchTask(row.task.id), refetchInterval: working ? 4000 : false, retry: 0 })
+  const end = useRef(null)
+  const steps = query.data?.steps || []
+  useEffect(() => {
+    end.current?.scrollIntoView?.({ block: 'end' })
+  }, [steps.length, stream])
+  return jsxs('div', {
+    className: 'dt-feed',
+    children: [
+      query.isLoading ? jsx('div', { className: 'dt-empty', children: jsx(Spin, {}) }) : null,
+      query.error ? jsx('div', { className: 'dt-note', children: 'The conversation could not load. Use Open in Hermes from the bar above.' }) : null,
+      ...steps.map((s, i) =>
+        s.role === 'user'
+          ? jsx('div', { className: 'dt-me', children: s.text }, i)
+          : jsxs('div', { className: 'dt-bubble', children: [jsx(Collapse, { text: bodyOf(s.text), open: i === steps.length - 1 }), jsx(Files, { paths: s.text.match(/MEDIA:\S.*$/gm)?.map((m) => m.slice(6).trim()) })] }, i)
+      ),
+      working ? jsxs('div', { className: 'dt-bubble', children: [stream ? jsx(Markdown, { text: bodyOf(stream) }) : null, jsxs('div', { className: 'dt-working', children: [jsx(Spin, {}), stream ? '' : row.line] })] }) : null,
+      jsx('div', { ref: end })
+    ]
+  })
+}
+
+function TaskPanel({ row, index, total, onStep, narrow }) {
+  const mode = useValue($mode)
+  return jsxs('div', {
+    className: 'dt-col',
+    style: { borderLeft: narrow ? 0 : '1px solid var(--dt-line)' },
+    children: [
+      jsxs('div', {
+        className: 'dt-bar',
+        children: [
+          jsx(IconButton, { name: narrow ? 'arrow-left' : 'close', tip: narrow ? 'Back' : 'Close', onClick: () => $selected.set(null) }),
+          jsxs('div', { className: 'dt-bar-title', children: mode === 'chat' ? [jsx(Ring, { status: row.status }, 'r'), row.title] : [] }),
+          index >= 0 ? jsx('span', { className: 'dt-count', children: `${index + 1} of ${total}` }) : null,
+          jsx(IconButton, { name: 'chevron-left', tip: 'Previous task (k)', disabled: index <= 0, onClick: () => onStep(-1) }),
+          jsx(IconButton, { name: 'chevron-right', tip: 'Next task (j)', disabled: index < 0 || index >= total - 1, onClick: () => onStep(1) }),
+          jsx(IconButton, { name: 'link-external', tip: 'Open in Hermes', onClick: () => openChat(row.task.id) }),
+          jsx(IconButton, { name: row.status === 'done' ? 'issue-reopened' : 'check', tip: row.status === 'done' ? 'Reopen' : 'Mark as done', on: row.status === 'done', onClick: () => toggleDone(row.task) })
+        ]
+      }),
+      jsx('div', { className: 'dt-detail', children: mode === 'chat' ? jsx(ChatView, { row }) : jsx(Overview, { row }) }),
+      jsx(Composer, {
+        placeholder: 'Reply to task',
+        onSend: (text) => reply(row.task, text),
+        children: jsx('div', {
+          className: 'dt-modes',
+          children: [
+            jsxs('button', { type: 'button', className: 'dt-chip' + (mode === 'overview' ? ' dt-on' : ''), onClick: () => $mode.set('overview'), children: [icon('list-unordered'), ' Overview'] }, 'o'),
+            jsxs('button', { type: 'button', className: 'dt-chip' + (mode === 'chat' ? ' dt-on' : ''), onClick: () => $mode.set('chat'), children: [icon('comment-discussion'), ' Chat'] }, 'c')
+          ]
+        })
+      })
+    ]
+  })
+}
+
+/* ─── Files ──────────────────────────────────────────────────────────────── */
+
+function FilesView({ byId }) {
+  const files = useQuery({ queryKey: [...KEY, 'files'], queryFn: fetchFiles, refetchInterval: 60000 })
+  const list = files.data?.files || []
+  return jsxs('div', {
+    className: 'dt-col',
+    children: [
+      jsxs('div', { className: 'dt-head', children: [jsx('div', { className: 'dt-h1', children: 'Files' }), jsx(IconButton, { name: 'refresh', tip: 'Refresh', onClick: refresh })] }),
+      jsx('div', {
+        className: 'dt-scroll',
+        children: files.isLoading
+          ? jsx('div', { className: 'dt-empty', children: jsx(Spin, {}) })
+          : !list.length
+            ? jsxs('div', { className: 'dt-empty', children: [jsx('b', { children: 'No files yet' }), 'Documents, images and builds your chats hand over show up here.'] })
+            : jsx('div', {
+                className: 'dt-filegrid',
+                children: list.map((f) =>
+                  jsxs(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dt-file',
+                      title: f.path,
+                      onClick: () => ctx.os?.revealPath?.(f.path),
+                      children: [
+                        jsx('b', { children: fileName(f.path) }),
+                        jsx('span', { children: `${fileKind(f.path)} · ${agoLong(f.at)}` }),
+                        jsx('span', {
+                          children: jsx('span', {
+                            className: 'dt-link',
+                            onClick: (e) => {
+                              e.stopPropagation()
+                              openTask(f.task)
+                            },
+                            children: byId[f.task]?.title || f.title || 'From a chat'
+                          })
+                        })
+                      ]
+                    },
+                    f.path
+                  )
+                )
+              })
+      })
+    ]
+  })
+}
+
+/* ─── Page ───────────────────────────────────────────────────────────────── */
+
+function Page() {
+  useStyle()
+  const settings = useValue($settings)
+  const view = useValue($view)
+  const tab = useValue($tab)
+  const query = useValue($query)
+  const selected = useValue($selected)
+  const pending = useValue($pending)
+  const live = useValue($live)
+  const viewport = useValue(host.state.viewport)
+  const narrow = Boolean(viewport?.narrow) || (viewport?.width || 1400) < 980
+
+  const tasks = useQuery({ queryKey: [...KEY, 'tasks', settings.days], queryFn: () => fetchTasks(settings.days), refetchInterval: 8000, retry: 1 })
+  const list = tasks.data?.tasks || []
+  const all = useMemo(() => list.map((t) => rowOf(t, { live, pending })), [list, live, pending])
+  const byId = useMemo(() => Object.fromEntries(all.map((r) => [r.task.id, r])), [all])
 
   useEffect(() => {
     if (!all.length) return
     announce(all)
-    wantSummaries(all.filter((r) => r.status !== 'done' && r.status !== 'working').map((r) => r.task))
+    wantPlans(all)
   }, [all, settings.ai])
+
+  useEffect(() => {
+    autoProposals(tasks.data?.proposals)
+  }, [tasks.data?.proposals, settings.follow])
 
   const counts = {
     all: all.filter((r) => r.status !== 'done').length,
     needs: all.filter((r) => r.status === 'needs_input').length,
-    working: all.filter((r) => r.status === 'working').length,
     done: all.filter((r) => r.status === 'done').length
   }
 
-  const words = query.trim().toLowerCase()
-  const rows = all
-    .filter((r) =>
-      tab === 'done' ? r.status === 'done' : tab === 'needs' ? r.status === 'needs_input' : tab === 'working' ? r.status === 'working' : r.status !== 'done'
-    )
-    .filter((r) => !words || `${r.title} ${r.line} ${r.task.title}`.toLowerCase().includes(words))
-  const ordered =
-    tab === 'done' ? rows : SECTIONS.flatMap(([name]) => rows.filter((r) => r.status === name))
-
+  const ordered = orderRows(filterRows(all, view === 'tasks' ? tab : 'all', view === 'tasks' ? query.trim().toLowerCase() : ''), view === 'tasks' ? tab : 'all')
   const index = ordered.findIndex((r) => r.task.id === selected)
-  const current = index >= 0 ? ordered[index] : null
-  const showing = selected === EVERYTHING || current
-
-  useEffect(() => {
-    if (current) patch('seen', $seen, current.task.id, current.task.revision)
-  }, [current?.task.id, current?.task.revision])
-
-  useEffect(() => {
-    if (!selected && ordered.length && !narrow) $selected.set(ordered[0].task.id)
-  }, [ordered.length, narrow])
+  const current = selected ? byId[selected] || null : null
 
   const step = (delta) => {
     const next = ordered[index + delta]
-    if (next) $selected.set(next.task.id)
+    if (next) openTask(next.task.id)
   }
 
   useEffect(() => {
     const onKey = (e) => {
-      const target = e.target
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
-      if (e.key === 'j' || e.key === 'ArrowDown') step(1)
-      else if (e.key === 'k' || e.key === 'ArrowUp') step(-1)
+      const t = e.target
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+      if (e.key === 'j') step(1)
+      else if (e.key === 'k') step(-1)
+      else if (e.key === 'Escape' && $selected.get()) $selected.set(null)
       else return
       e.preventDefault()
     }
@@ -1157,35 +1394,25 @@ function Page() {
     return () => window.removeEventListener('keydown', onKey)
   })
 
-  const listColumn = jsx(ListColumn, {
-    rows,
-    all,
-    counts,
-    selected,
-    onPick: (id) => $selected.set(id),
-    backend: tasks.data?.backend,
-    loading: tasks.isLoading,
-    error: tasks.error,
-    everything: tasks.data?.everything || null
-  })
-  const detail = selected === EVERYTHING
-    ? jsx(EverythingView, { id: tasks.data?.everything || null, onBack: () => $selected.set(null), narrow })
-    : current
-    ? jsx(Detail, { row: current, index, total: ordered.length, onStep: step, onBack: () => $selected.set(null), narrow })
-    : jsxs('div', {
-        className: 'dt-empty',
-        children: [icon('checklist', { style: { fontSize: 28 } }), jsx('b', { children: 'Pick a task' }), 'Its summary, steps and latest reply show here.']
-      })
+  const backend = tasks.error ? false : tasks.data ? true : undefined
+  const main =
+    view === 'tasks'
+      ? jsx(TaskList, { all, counts, loading: tasks.isLoading, error: tasks.error, backend })
+      : view === 'files'
+        ? jsx(FilesView, { byId })
+        : jsx(Feed, { byId, data: tasks.data, split: Boolean(current) })
+  const panel = current ? jsx(TaskPanel, { row: current, index, total: ordered.length, onStep: step, narrow }) : null
 
-  return jsx('div', {
-    className: 'dt-page h-full' + (narrow ? ' dt-narrow' : ''),
-    children: narrow ? (showing ? detail : listColumn) : [jsx(Fragment, { children: listColumn }, 'l'), jsx(Fragment, { children: detail }, 'd')]
+  if (narrow) return jsx('div', { className: 'dt-page dt-narrow h-full', children: panel || main })
+  return jsxs('div', {
+    className: 'dt-page h-full' + (panel ? ' dt-split' : ''),
+    children: [jsx(Nav, { rows: all, counts }), main, panel]
   })
 }
 
 /* ─── Registration ───────────────────────────────────────────────────────── */
 
-export const internals = { statusOf, lineOf, titleOf, parseCard, firstSentence, fileKind, ago }
+export const internals = { atoms: { $view, $selected, $mode, $tab }, statusOf, cardOf, lineOf, rowOf, parseCard, firstSentence, fileKind, groupFeed, todayKey, briefDue, bodyOf, filterRows, orderRows }
 
 export default {
   id: ID,
@@ -1196,56 +1423,57 @@ export default {
 
     const mark = (kind) => (event) => {
       if (!event?.session_id) return
-      $pending.set({ ...$pending.get(), [event.session_id]: kind })
+      put($pending, stored(event.session_id), kind)
       refresh()
     }
     const clear = (event) => {
-      if (!event?.session_id || !$pending.get()[event.session_id]) return
-      const next = { ...$pending.get() }
-      delete next[event.session_id]
-      $pending.set(next)
+      if (event?.session_id) put($pending, stored(event.session_id), undefined)
     }
     ctx.onEvent('approval.request', mark('approval'))
     ctx.onEvent('clarify.request', mark('clarify'))
-    ;['approval.settled', 'clarify.settled', 'approval.cancelled', 'message.start'].forEach((type) => ctx.onEvent(type, clear))
-    const setIn = (store, id, value) => {
-      const next = { ...store.get() }
-      if (value === undefined) delete next[id]
-      else next[id] = value
-      store.set(next)
-    }
+    ;['approval.settled', 'clarify.settled', 'approval.cancelled'].forEach((type) => ctx.onEvent(type, clear))
     ctx.onEvent('message.start', (event) => {
       if (!event?.session_id) return
-      setIn($working, event.session_id, true)
-      setIn($stream, event.session_id, '')
+      const id = stored(event.session_id)
+      clear(event)
+      put($live, id, 'working')
+      put($stream, id, '')
     })
     ctx.onEvent('message.delta', (event) => {
       const text = event?.payload?.text
-      if (!event?.session_id || typeof text !== 'string' || !$working.get()[event.session_id]) return
-      setIn($stream, event.session_id, ($stream.get()[event.session_id] || '') + text)
+      if (!event?.session_id || typeof text !== 'string') return
+      const id = stored(event.session_id)
+      if ($stream.get()[id] === undefined) return
+      put($stream, id, $stream.get()[id] + text)
     })
     ctx.onEvent('message.complete', (event) => {
       if (event?.session_id) {
-        setIn($working, event.session_id, undefined)
-        setIn($stream, event.session_id, undefined)
+        const id = stored(event.session_id)
+        put($live, id, 'idle')
+        put($stream, id, undefined)
+        if (briefing.has(id)) {
+          briefing.delete(id)
+          ctx.os?.notify?.({ title: 'Your brief is ready · DuoTask', body: 'What needs you, what is ready and what to do next.', activate: ROUTE })
+        }
       }
       setTimeout(refresh, 600)
     })
     ctx.onEvent('plugin.duotask.changed', () => refresh())
 
+    const tick = () => {
+      runBrief(false)
+      const data = queryClient.getQueryData([...KEY, 'tasks', $settings.get().days])
+      if (data) autoProposals(data.proposals)
+      else rest('/tasks?days=1&limit=1').then((d) => autoProposals(d.proposals), () => null)
+    }
+    ctx.setTimeout(tick, 5000)
+    ctx.setInterval(tick, 60000)
+
     ctx.registerMany([
       { id: 'page', area: ROUTES_AREA, data: { path: ROUTE }, render: () => jsx(Page, {}) },
       { id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: ROUTE, label: 'DuoTask', codicon: 'checklist' } },
-      {
-        id: 'open',
-        area: PALETTE_AREA,
-        data: {
-          id: 'duotask.open',
-          label: 'DuoTask: Open tasks',
-          keywords: ['tasks', 'duet', 'todo', 'inbox'],
-          run: () => host.navigate(ROUTE)
-        }
-      }
+      { id: 'open', area: PALETTE_AREA, data: { id: 'duotask.open', label: 'DuoTask: Open', keywords: ['tasks', 'duet', 'todo', 'brief'], run: () => host.navigate(ROUTE) } },
+      { id: 'brief', area: PALETTE_AREA, data: { id: 'duotask.brief', label: 'DuoTask: Write a brief now', keywords: ['brief', 'summary'], run: () => { host.navigate(ROUTE); runBrief(true) } } }
     ])
   }
 }

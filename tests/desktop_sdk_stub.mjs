@@ -23,7 +23,7 @@ export const host = {
   composer: { submit: () => false }
 }
 
-export const queryClient = { invalidateQueries: () => {}, setQueriesData: () => {} }
+export const queryClient = { invalidateQueries: () => {}, setQueriesData: () => {}, getQueryData: () => undefined }
 export const useQuery = () => ({ data: undefined, isLoading: false })
 export const jsx = (type, props) => ({ type, props })
 export const jsxs = jsx
