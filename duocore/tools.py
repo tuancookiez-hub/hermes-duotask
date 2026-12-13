@@ -199,10 +199,12 @@ def duotask_start(args: dict, **_: Any) -> str:
     prompt = str(args.get("prompt") or "").strip()
     if not prompt:
         return json.dumps({"ok": False, "error": "Say what the new task should do."})
-    proposal = store.propose("", prompt, reason=str(args.get("title") or ""), needs_ok=False, kind="new")
+    suggest = bool(args.get("suggest"))
+    proposal = store.propose("", prompt, reason=str(args.get("title") or ""), needs_ok=suggest, kind="new")
     _notify("proposal")
-    return json.dumps({"ok": True, "said": "DuoTask will start it as its own chat within a minute; it shows up in Tasks.",
-                       "pid": proposal["pid"]})
+    said = ("It is in the user's Suggested tab; it starts when they press Do it." if suggest
+            else "DuoTask will start it as its own chat within a minute; it shows up in Tasks.")
+    return json.dumps({"ok": True, "said": said, "pid": proposal["pid"]})
 
 
 HANDLERS = {"duotask_start": duotask_start, "duotask_list": duotask_list, "duotask_read": duotask_read, "duotask_mark_done": duotask_mark_done,
@@ -291,6 +293,7 @@ SCHEMAS = {
             "properties": {
                 "prompt": {"type": "string", "description": "The full request for the new chat, written as the user would."},
                 "title": {"type": "string", "description": "Short task name, 3 to 9 words."},
+                "suggest": {"type": "boolean", "description": "true = only suggest it (Suggested tab, waits for the user's Do it). Use for work YOU noticed; false when the user asked for it."},
             },
             "required": ["prompt"],
         },

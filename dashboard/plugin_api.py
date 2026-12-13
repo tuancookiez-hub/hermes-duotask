@@ -6,6 +6,7 @@ only writes go to DuoTask's own state file (done marks, plans, edits, day chats,
 """
 
 import importlib
+import json
 import importlib.util
 import logging
 import sys
@@ -101,6 +102,49 @@ def feed(before: float = 0, days: float = 3, limit: int = 150):
 @router.get("/files")
 def files(days: float = 30):
     return _answer(lambda conn: {"files": core.made_files(conn, time.time() - min(max(days, 1), 365) * 86400)})
+
+
+def _when(value) -> float | None:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value:
+        from datetime import datetime
+
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+@router.get("/scheduled")
+def scheduled():
+    """Hermes routines (cron/jobs.json), read-only, in a small shape the Scheduled tab can show."""
+
+    def work(_):
+        path = core.home() / "cron" / "jobs.json"
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"jobs": []}
+        jobs = raw.get("jobs", raw) if isinstance(raw, dict) else raw
+        items = jobs.items() if isinstance(jobs, dict) else ((j.get("id"), j) for j in jobs if isinstance(j, dict))
+        out = []
+        for key, job in items:
+            if not isinstance(job, dict):
+                continue
+            sched = job.get("schedule")
+            when = sched.get("display") or sched.get("expr") or sched.get("cron") if isinstance(sched, dict) else sched
+            out.append({
+                "id": str(job.get("id") or key),
+                "name": str(job.get("name") or job.get("title") or (job.get("prompt") or "")[:60] or "Routine"),
+                "schedule": str(when or job.get("schedule_display") or ""),
+                "next": _when(job.get("next_run_at") or job.get("next_run")),
+                "enabled": job.get("enabled", True) is not False and not job.get("paused"),
+            })
+        return {"jobs": out}
+
+    return _answer(work, db=False)
 
 
 @router.post("/done")

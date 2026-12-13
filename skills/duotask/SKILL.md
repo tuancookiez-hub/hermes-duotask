@@ -20,7 +20,9 @@ DuoTask chat per day, opened by a morning brief). Tools:
   push); those wait for the user's Do it button. Safe ones (retry a build, continue a draft, re-run a
   check) go out by themselves.
 - `duotask_start`: start new work as its own task chat. In the DuoTask chat, use it for any request
-  that needs more than a quick answer, instead of doing the work there.
+  that needs more than a quick answer, instead of doing the work there. For work you noticed yourself
+  (in a brief, or while reading a task) pass `suggest: true`: it goes to the Suggested tab and starts
+  only when the user presses Do it.
 - `duotask_mark_done`: tick a task off, or reopen it.
 
 ## How to answer

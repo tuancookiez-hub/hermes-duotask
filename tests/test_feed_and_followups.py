@@ -103,6 +103,19 @@ def test_start_proposes_a_new_task(home):
     out = json.loads(tools.duotask_start({"prompt": "Research cheap hosting", "title": "Find hosting"}))
     p = tools.store.read()["proposals"][-1]
     assert out["ok"] and p["kind"] == "new" and p["needs_ok"] is False and p["task"] == ""
+    tools.duotask_start({"prompt": "Tidy the downloads folder", "suggest": True})
+    assert tools.store.read()["proposals"][-1]["needs_ok"] is True
+
+
+def test_scheduled_reads_routines(home):
+    sys.path.insert(0, str(ROOT / "dashboard"))
+    import plugin_api
+
+    assert plugin_api.scheduled()["jobs"] == []
+    (home / "cron").mkdir()
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": [{"id": "j1", "name": "Weekly review", "schedule": {"display": "Fridays 15:00"}, "next_run_at": "2026-12-18T15:00:00+08:00"}]}))
+    job = plugin_api.scheduled()["jobs"][0]
+    assert (job["name"], job["schedule"], job["enabled"]) == ("Weekly review", "Fridays 15:00", True) and job["next"] > 0
 
 
 def test_risky_words():

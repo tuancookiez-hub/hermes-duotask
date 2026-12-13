@@ -16,7 +16,7 @@ const task = (id, status, extra = {}) => ({
   ...extra
 })
 const DATA = {
-  tasks: { ok: true, tasks: [task('a', 'needs_input'), task('b', 'review', { plan: null, plan_fresh: false }), task('c', 'waiting'), task('d', 'done')], days: {}, proposals: [{ pid: 'p1', task: 'a', kind: 'followup', message: 'Send the email', needs_ok: true, state: 'pending' }] },
+  tasks: { ok: true, tasks: [task('a', 'needs_input'), task('w', 'working'), task('b', 'review', { plan: null, plan_fresh: false }), task('c', 'waiting'), task('s', 'stopped'), task('d', 'done')], days: {}, proposals: [{ pid: 'p1', task: 'a', kind: 'followup', message: 'Send the email', needs_ok: true, state: 'pending' }] },
   feed: { ok: true, items: [
     { kind: 'started', id: 's1', at: now - 7200, task: 'a', title: 'Chat a', cwd: 'E:/proj' },
     { kind: 'me', id: 'm1', at: now - 7000, text: 'what is on?' },
