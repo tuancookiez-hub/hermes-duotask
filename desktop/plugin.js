@@ -406,7 +406,8 @@ Then check my email from the last 24 hours with the email tools you have (look f
 Write the brief so I get it in five seconds: at most 6 short lines and 80 words, no headings, no intro.
 First line: a one-sentence overview, e.g. "2 things need you, 3 are ready to look at, nothing is stuck."
 Then one line per thing that needs me, most urgent first, as "[task title](#duotask:ID): what it needs" in under 12 words.${inbox ? `
-Then at most 3 emails that need me, one line each: "Email from <sender>: what they want" in under 12 words.` : ''}
+Then at most 3 emails that need me, one line each: "Email from <sender>: what they want" in under 12 words.
+For each email that needs real action from me (not just reading), also call duotask_start with suggest true, a short title like "Reply to <sender> about <topic>" and a prompt that says what to do and quotes the sender, subject and date, so it waits in my Suggested tab as a task I can start or dismiss. Skip any email you already suggested (check duotask_list and the Suggested tab first).` : ''}
 Last line: "Start with" and the single most useful next step.
 Leave out tasks that are fine or only ready for review unless there are none that need me; the Tasks page lists them.
 For a stopped or quiet task with a clear next step, call duotask_followup (needs_ok true if it acts outside Hermes) without writing about it. If a task's card is out of date with what you read, fix it with duotask_update silently.`
