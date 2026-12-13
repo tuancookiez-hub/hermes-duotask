@@ -71,7 +71,7 @@ let ctx = null
 
 /* ─── State ──────────────────────────────────────────────────────────────── */
 
-const $settings = atom({ ai: true, days: 7, notify: true, brief: true, briefAt: '08:00', follow: false, sort: 'priority', hidden: [] })
+const $settings = atom({ ai: true, days: 7, notify: true, brief: true, briefAt: '08:00', follow: false, inbox: false, sort: 'priority', hidden: [] })
 const $view = atom('everything') // 'everything' | 'tasks' | 'files'
 const $selected = atom(null) // stored task id shown in the side panel
 const $mode = atom('overview') // 'overview' | 'chat'
@@ -391,22 +391,25 @@ const openTask = (id) => {
 
 /* ─── The DuoTask chat of the day ────────────────────────────────────────── */
 
-const SETUP = `You are DuoTask, my task partner inside Hermes. This chat is today's page of our Everything feed: I come here to see what is going on across all my other Hermes chats and to hand you new work.
-Use the duotask tools and follow the duotask skill. Keep answers short and plain, and lead with what needs me.
-When you name a task, write it as a link: [task title](#duotask:TASK_ID).
-When I ask for real work (anything more than a quick answer), start it as its own task with duotask_start instead of doing it here, and tell me in one line.
+const SETUP = `You are DuoTask, my task partner inside Hermes. In this chat I check what is going on across my other Hermes chats and hand you new work.
+Use the duotask tools and follow the duotask skill.
+How to write here: short and plain, like a text from a colleague. One to three sentences per answer unless I ask for detail. No headings, no tables; a short list only when there are three or more items, one line each. Never paste or retell a task's reply: name the task as a link [task title](#duotask:TASK_ID) and say in a few words what it needs or what changed. I can open the task for the rest.
+When I ask for real work (anything more than a quick answer), start it as its own task with duotask_start and tell me in one line.
 Only mark a task done when I ask or say yes. Reply to this message with just "Ready."`
 
 function briefPrompt() {
   const date = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })
-  return `Morning brief for ${date}.
-Call duotask_list (days 2, status all). Then write the brief, at most 200 words, with these parts, leaving out any that are empty:
-**Needs you**: questions and decisions waiting on me.
-**Ready for review**: what finished since yesterday.
-**Still going or stuck**: working, waiting on someone, stopped.
-**Yesterday**: what got done or ticked off.
-**Do next**: the one or two things I should do first.
-Link every task. For a stopped or quiet task with a clear next step, call duotask_followup (needs_ok true if it acts outside Hermes) and mention it in one line. If a task's card is out of date with what you read (it waits on someone, a new next step), fix it with duotask_update.`
+  const inbox = $settings.get().inbox
+  return `Brief for ${date}.
+Call duotask_list (days 2, status all).${inbox ? `
+Then check my email from the last 24 hours with the email tools you have (look for Gmail tools with tool search if they are not loaded; check every connected account). Only read: never send, reply, archive, label or delete anything. Keep only mail from real people or services that needs me (a question, a deadline, a bill, a security or account warning); skip newsletters, promotions and notifications. If no email tool works, say so in one short line.` : ''}
+Write the brief so I get it in five seconds: at most 6 short lines and 80 words, no headings, no intro.
+First line: a one-sentence overview, e.g. "2 things need you, 3 are ready to look at, nothing is stuck."
+Then one line per thing that needs me, most urgent first, as "[task title](#duotask:ID): what it needs" in under 12 words.${inbox ? `
+Then at most 3 emails that need me, one line each: "Email from <sender>: what they want" in under 12 words.` : ''}
+Last line: "Start with" and the single most useful next step.
+Leave out tasks that are fine or only ready for review unless there are none that need me; the Tasks page lists them.
+For a stopped or quiet task with a clear next step, call duotask_followup (needs_ok true if it acts outside Hermes) without writing about it. If a task's card is out of date with what you read, fix it with duotask_update silently.`
 }
 
 let opening = null
@@ -947,6 +950,7 @@ function Settings() {
             children: [jsx('span', { className: 'dt-setlabel', children: 'Brief at' }), jsx('input', { type: 'time', value: s.briefAt, onChange: (e) => saveSettings({ briefAt: e.target.value || '08:00' }) })]
           })
         : null,
+      toggle('inbox', 'Check my email in the brief'),
       toggle('follow', 'Send safe follow-ups by itself'),
       toggle('ai', 'AI plan cards'),
       toggle('notify', 'Notify me when work comes back'),

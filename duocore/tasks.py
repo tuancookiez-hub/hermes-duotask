@@ -191,7 +191,7 @@ def feed(conn, everything: set[str], since: float, until: float, limit: int = 12
             continue
         if r["role"] == "user":
             items.append({"kind": "me", "id": f"m{r['id']}", "at": r["timestamp"], "text": clip(text, 4000), "session": r["session_id"]})
-        elif r["finish_reason"] == "stop":
+        elif r["finish_reason"] == "stop" and text.strip().strip(".!").lower() != "ready":  # the setup turn's echo
             items.append({"kind": "duo", "id": f"m{r['id']}", "at": r["timestamp"], "text": clip(text, 6000),
                           "files": files(text), "session": r["session_id"]})
     items.sort(key=lambda i: i["at"])

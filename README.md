@@ -33,8 +33,10 @@ has an **Undo**.
 - **Everything:** your conversation with DuoTask (a fresh DuoTask chat each day, one continuous thread).
   Ask what is going on, what needs you, or for a summary, and hand it new work; it names tasks as links.
   Small lines mark the tasks it started and the follow-ups it sent. Other chats' replies stay in their tasks.
-- **Morning brief** at a time you pick (default 08:00): Needs you, Ready for review, Still going or
-  stuck, Yesterday, Do next. It also corrects out-of-date task cards and suggests follow-ups.
+- **Morning brief** at a time you pick (default 08:00): at most six short lines you can take in at a
+  glance: an overview, what needs you, and where to start. Optionally (**Check my email in the brief**, off
+  by default) it also reads the last day of email through the email tools you have connected to Hermes,
+  read-only, and adds up to three emails that need you.
 - **Tasks:** Important (by priority, recency or status) and Resolved, with All / Suggested / Scheduled
   tabs and a sort-and-filter menu.
 - **Plan cards (AI):** per task, a goal, 2–7 named steps (done / current / next) and who it waits on,
@@ -86,6 +88,9 @@ doesn't appear), and click the checklist icon on the left rail.
   Any follow-up or new task whose text would send, post, pay, delete, sign, deploy, push or similar
   waits for your **Do it**. The backend enforces this, not only the page.
   Those messages are ordinary chat turns: the agent in that chat still asks for approval as usual.
+- **Email (optional, off by default):** with **Check my email in the brief** on, the brief reads the
+  last 24 hours of mail through your own Hermes email tools (for example a connected Gmail). Read-only:
+  it never sends, replies, archives, labels or deletes.
 - **Model calls:** plan cards use `llm.oneshot` on your own model, at most 24 per refresh, two at a time,
   only for chats that changed (turn off in Settings). The brief and the DuoTask chat are normal turns.
 - No network requests of its own, no telemetry, no credentials, no self-update, no background processes.
