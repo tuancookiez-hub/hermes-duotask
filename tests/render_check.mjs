@@ -35,6 +35,7 @@ for (const [view, selected, mode, tab = 'all'] of [['tasks', null, 'overview', '
   atoms.$tab.set(tab)
   try {
     const html = renderToString(page())
+    if (process.env.DT_SHOTS) (await import('node:fs')).writeFileSync(`${process.env.DT_SHOTS}/${view}-${tab}-${selected || 'none'}-${mode}.html`, `<!doctype html><html class='dark'><head>${process.env.DT_HEAD || ''}<style>.h-full{height:100%}body{margin:0;height:820px}${mod.internals.css}</style></head><body>${html}</body></html>`)
     if (process.env.DT_SHOT && view === 'tasks' && selected === 'a') (await import('node:fs')).writeFileSync(process.env.DT_SHOT, `<html><head><style>.h-full{height:100%}body{margin:0;background:#1a1a1a;--ui-text-primary:#eee;--ui-text-secondary:#bbb;--ui-text-tertiary:#888;--ui-stroke-secondary:#333;--ui-accent:#6b8afd;--ui-bg-editor:#1a1a1a;--ui-green:#3fb950;--ui-yellow:#e3a008;font:13px system-ui;--window-controls-right:140px}${mod.internals.css}</style></head><body style='height:800px'>${html}</body></html>`)
     console.log(`ok   ${view}${selected ? ' + panel ' + selected + ' ' + mode : ''} (${html.length} chars)`)
   } catch (err) {
