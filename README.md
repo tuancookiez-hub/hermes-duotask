@@ -1,79 +1,107 @@
 # DuoTask
 
-A Claude Duet-style **Tasks** page for Hermes Desktop: you and Hermes, working the same to-do list.
+A Claude Duet-style home for Hermes Desktop: you and Hermes, working the same to-do list.
 
-Every recent chat becomes a task with a plain status and a one-line note on where it stands:
+![DuoTask](docs/banner.png)
 
-| Status | Means |
-|---|---|
-| **Working** | the agent is mid-turn (live), or its last step is fresh and not a final reply |
-| **Needs input** | it asked you something, or an approval / question is waiting |
-| **Ready for review** | it finished and is waiting for you to look |
-| **Stopped** | the last turn did not finish |
-| **Done** | you ticked it off (it reopens by itself if the chat continues) |
+DuoTask reads your recent Hermes chats and turns each one into a task with a plain status, a plan card and
+a one-line note on where it stands. One feed shows everything that came back, a morning brief tells you
+what needs you, and you can reply to any task, open its chat, or tick it off without leaving the page.
+
+| Everything | Tasks | Task panel |
+|---|---|---|
+| ![Everything feed](docs/screenshots/everything.png) | ![Tasks list](docs/screenshots/tasks.png) | ![Task panel](docs/screenshots/task-panel.png) |
+
+## Statuses
+
+| Ring | Status | Means |
+|---|---|---|
+| spinning arc | **Working** | the agent is mid-turn (live), or its last step is fresh and not a final reply |
+| yellow arc | **Needs input** | it asked you something, or an approval or question is waiting |
+| green, nearly closed | **Ready for review** | it finished and is waiting for you to look |
+| dotted | **Waiting on someone** | the plan card says it waits on a person or service ("Apple Developer Support") |
+| dotted | **Stopped** / **Snoozed** | the last turn did not finish / you snoozed it |
+| filled with a tick | **Done** | you marked it done; it reopens by itself if the chat continues |
+
+Only you mark a task done: hover its ring and click the tick, or press **Mark as done**. Every done
+has an **Undo**.
 
 ## What you get
 
-- **Everything:** one feed. Your talk with DuoTask (a fresh DuoTask chat each day), every other chat's
-  replies as updates under that task's name, files they made as cards, "Started …" lines and the
-  follow-ups DuoTask sent. Grouped by time; "Show earlier" goes back further.
-- **Morning brief** at a time you pick (default 08:00, Settings in the left column): Needs you, Ready for
-  review, Still going or stuck, Yesterday, Do next. It also fixes out-of-date task cards and proposes
-  follow-ups. Runs while Hermes Desktop is open; if it was closed at that time, it runs when you open it.
-- **Tasks:** sections Needs you, Working, Ready for review, Waiting on someone, Stopped, Snoozed, plus
-  Resolved. Each row shows the status line and the next step.
+- **Everything:** one feed with your talk with DuoTask (a fresh DuoTask chat each day), every other
+  chat's replies as updates under that task's name, the files they made as cards, "Started …" lines and
+  the follow-ups DuoTask sent.
+- **Morning brief** at a time you pick (default 08:00): Needs you, Ready for review, Still going or
+  stuck, Yesterday, Do next. It also corrects out-of-date task cards and suggests follow-ups.
+- **Tasks:** Important (by priority, recency or status) and Resolved, with All / Suggested / Scheduled
+  tabs and a sort-and-filter menu.
 - **Plan cards (AI):** per task, a goal, 2–7 named steps (done / current / next) and who it waits on,
-  rewritten whenever the chat moves on (one `llm.oneshot` call per changed chat; can be turned off).
-- **Task panel:** Overview (summary, goal, steps with "What Hermes did", latest reply with Show more,
-  Mark as done) or Chat (the conversation in place), Reply to task, `1 of N`, Open in Hermes.
-- **Files** and **Sessions** (chats running or waiting right now) in the left column.
-- **Follow-ups:** the DuoTask chat can propose messages into other task chats. Safe ones (retry, continue
-  a draft) go out by themselves if you allow it; anything that sends, posts, pays, deletes, signs,
-  deploys or pushes waits for your **Do it**, checked by the tool and again by keyword.
-- **Only you mark tasks done**; a done task reopens by itself if its chat continues.
+  rewritten only when that chat moves on. Can be turned off.
+- **Task panel:** Overview (summary, goal, steps, latest reply with Show more, Mark as done) or Chat
+  (the conversation in place), switched with the small card above **Reply to task**. Replies go into
+  that task's own chat. **Open chat** jumps to the chat in Hermes.
+- **Files** and **Sessions** in the left column.
+- **Suggested:** work DuoTask noticed (new tasks, follow-ups) waiting for your **Do it** or **Dismiss**.
 
 ## Agent tools
+
+The DuoTask chat (and any chat) can use these tools; the bundled `duotask` skill tells the model how.
 
 | Tool | Does |
 |---|---|
 | `duotask_list` | recent chats as tasks with status, goal, next step, waiting on |
 | `duotask_read` | one task's conversation by id |
 | `duotask_update` | rename, set waiting on / next step / note, snooze |
-| `duotask_followup` | propose a message into a task's chat (risky ones wait for Do it) |
-| `duotask_start` | start new work as its own task chat |
+| `duotask_followup` | propose a message into a task's chat |
+| `duotask_start` | start new work as its own task chat, or only suggest it |
 | `duotask_mark_done` | tick off or reopen, only when the user asks or confirms |
 
-## Install (local)
+## Install
 
 ```bash
-git clone "E:/Hermes Plugin Hackathons/duotask" "$HERMES_HOME/plugins/duotask"
+hermes plugins install tuancookiez-hub/hermes-duotask
 hermes plugins enable duotask
 hermes gateway restart          # loads the tools and the /api/plugins/duotask routes
 ```
 
-Then Capabilities → Plugins → turn on DuoTask (⌘K → Reload desktop plugins if it doesn't appear).
+Once listed in the catalog: `hermes plugins install duotask`.
+
+Then in Hermes Desktop: Capabilities → Plugins → turn on DuoTask (⌘K → Reload desktop plugins if it
+doesn't appear), and click the checklist icon on the left rail.
 
 ## Disclosures
 
-- Reads `state.db` read-only. Writes only its own state (`$HERMES_HOME/plugin-data/duotask/state.json`:
-  done marks, plan cards, edits, the day chats, follow-ups) and its settings in Desktop plugin storage.
-- Sends ordinary chat messages when you press Send, at the brief (two hidden messages a day), for tasks
-  the DuoTask chat starts, and for follow-ups as above.
-- Plan cards: at most 24 `llm.oneshot` calls per refresh, two at a time, only for chats that changed.
-- No network requests of its own, no telemetry, no background processes.
+- **Reads outside its own data, read-only:** your chats in `$HERMES_HOME/state.db` (opened in SQLite
+  read-only mode), and your Hermes routines in `$HERMES_HOME/cron/jobs.json` for the Scheduled tab.
+- **Writes** only its own state, `$HERMES_HOME/plugin-data/duotask/state.json` (done marks, plan cards,
+  your edits, the day chats, follow-ups; entries older than 120 days are pruned), and its settings in
+  Desktop plugin storage.
+- **Sends chat messages without a click in these cases:**
+  - the morning brief: one new DuoTask chat a day with two hidden setup messages, then its reply;
+  - new tasks the DuoTask chat starts because you asked it to;
+  - safe follow-ups into other task chats, only if you turn on **Send safe follow-ups by itself**
+    (off by default).
+  Any follow-up or new task whose text would send, post, pay, delete, sign, deploy, push or similar
+  waits for your **Do it**. The backend enforces this, not only the page.
+  Those messages are ordinary chat turns: the agent in that chat still asks for approval as usual.
+- **Model calls:** plan cards use `llm.oneshot` on your own model, at most 24 per refresh, two at a time,
+  only for chats that changed (turn off in Settings). The brief and the DuoTask chat are normal turns.
+- No network requests of its own, no telemetry, no credentials, no self-update, no background processes.
 
 ## Limits
 
-- The brief and follow-ups need Hermes Desktop open (they run from the page's timer).
+- The brief and follow-ups run from the page's timer, so Hermes Desktop has to be open. If it was closed
+  at brief time, the brief is written when you next open it.
 - Working without a live signal is a guess from the transcript.
 - Reads the current profile's chats only.
 
 ## Tests
 
 ```bash
+uv run --no-project -q --with pytest --with fastapi python -m pytest -q tests/
 node --test tests/desktop.test.mjs
-node tests/render_check.mjs <path to a node_modules with react and react-dom>
-uv run --no-project -q --with pytest python -m pytest -q tests/
+node tests/render_check.mjs <a node_modules folder with react and react-dom>
+hermes plugins validate . --install-deps
 ```
 
 MIT licence.

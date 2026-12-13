@@ -31,7 +31,7 @@ def _notify(action: str) -> None:
         from hermes_cli.plugin_events import broadcast_plugin_event
 
         broadcast_plugin_event(PLUGIN_ID, "changed", {"action": action})
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a tool reports failure to the model instead of raising
         logger.debug("duotask: push failed (%s); Desktop will poll", type(exc).__name__)
 
 
@@ -61,7 +61,7 @@ def duotask_list(args: dict, **_: Any) -> str:
     try:
         with closing(tasks.connect()) as conn:
             rows = merge(tasks.list_tasks(conn, days=days, limit=80), store.read())
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a tool reports failure to the model instead of raising
         return _fail(exc)
     if want == "open":
         rows = [r for r in rows if r["status"] not in ("done", "snoozed")]
@@ -108,7 +108,7 @@ def duotask_read(args: dict, **_: Any) -> str:
     try:
         with closing(tasks.connect()) as conn:
             found = tasks.task(conn, sid)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a tool reports failure to the model instead of raising
         return _fail(exc)
     if not found:
         return json.dumps({"ok": False, "error": "No chat with that id."})
@@ -139,7 +139,7 @@ def duotask_mark_done(args: dict, **_: Any) -> str:
     try:
         with closing(tasks.connect()) as conn:
             found = tasks.task(conn, sid)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a tool reports failure to the model instead of raising
         return _fail(exc)
     if not found:
         return json.dumps({"ok": False, "error": "No chat with that id."})
@@ -160,7 +160,7 @@ def duotask_update(args: dict, **_: Any) -> str:
         return json.dumps({"ok": False, "error": "Give the task id from duotask_list."})
     try:
         found = _known(sid)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a tool reports failure to the model instead of raising
         return _fail(exc)
     if not found:
         return json.dumps({"ok": False, "error": "No chat with that id."})
@@ -183,7 +183,7 @@ def duotask_followup(args: dict, **_: Any) -> str:
         return json.dumps({"ok": False, "error": "Give the task id and the message to send into it."})
     try:
         found = _known(sid)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a tool reports failure to the model instead of raising
         return _fail(exc)
     if not found:
         return json.dumps({"ok": False, "error": "No chat with that id."})

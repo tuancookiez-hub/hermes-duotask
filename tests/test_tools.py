@@ -10,8 +10,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from duocore import store as store_module  # noqa: E402
-from duocore import tools  # noqa: E402
+from duocore import store as store_module
+from duocore import tools
 
 NOW_OFFSET = 3600
 

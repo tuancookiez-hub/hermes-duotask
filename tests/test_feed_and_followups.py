@@ -11,8 +11,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from duocore import store as store_module  # noqa: E402
-from duocore import tasks, tools  # noqa: E402
+from duocore import store as store_module
+from duocore import tasks, tools
 
 SCHEMA = """
 create table sessions (id text primary key, source text, title text, started_at real, ended_at real,

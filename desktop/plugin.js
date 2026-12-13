@@ -636,7 +636,7 @@ const CSS = `
 .dt-sum{color:var(--dtp-text2);line-height:1.55;margin:0 0 8px}
 .dt-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;color:var(--dtp-text3);margin-bottom:14px}
 .dt-goal{color:var(--dtp-text2);line-height:1.5;margin:0 0 6px}
-.dt-goal b{color:var(--dtp-text3);font-weight:500;margin-right:4px}
+.dt-goal b{color:var(--dtp-text3);font-weight:500;margin-right:8px;font-size:11px;text-transform:uppercase;letter-spacing:.05em}
 .dt-link{background:none;border:0;padding:0;color:var(--dtp-accent);cursor:pointer;font:inherit;display:inline-flex;align-items:center;gap:4px}
 .dt-link:hover{text-decoration:underline}
 .dt-openlink{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid var(--dtp-line);

@@ -9,7 +9,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from duocore import tasks  # noqa: E402
+from duocore import tasks
 
 NOW = 1_800_000_000.0
 

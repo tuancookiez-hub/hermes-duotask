@@ -6,8 +6,8 @@ only writes go to DuoTask's own state file (done marks, plans, edits, day chats,
 """
 
 import importlib
-import json
 import importlib.util
+import json
 import logging
 import sys
 import time
@@ -39,7 +39,7 @@ def _answer(work, db=True):
             return {"ok": True, "now": time.time(), **work(None)}
         with closing(core.connect()) as conn:
             return {"ok": True, "now": time.time(), **work(conn)}
-    except Exception as exc:  # the page expects JSON either way
+    except Exception as exc:  # noqa: BLE001 - a route answers JSON whatever went wrong
         logger.warning("duotask: route failed (%s: %s)", type(exc).__name__, exc)
         return {"ok": False, "error": "Your chats could not be read."}
 
@@ -111,7 +111,7 @@ def _when(value) -> float | None:
         from datetime import datetime
 
         try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+            return datetime.fromisoformat(value).timestamp()
         except ValueError:
             return None
     return None

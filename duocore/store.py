@@ -35,7 +35,7 @@ RISKY = ("send", "email", "e-mail", "mail", "reply", "message", "dm", "text", "p
          "delete", "remove", "rm", "drop", "wipe", "erase", "purge", "truncate", "reset", "revert", "overwrite",
          "sign", "submit", "deploy", "ship", "release", "publish", "push", "merge", "upload", "cancel", "unsubscribe",
          "book", "schedule", "invite", "call", "sudo", "install", "uninstall", "format", "kill", "shutdown")
-_RISKY = re.compile(r"(?<![a-z])(" + "|".join(sorted({re.escape(w) for w in RISKY}, key=len, reverse=True)) + r")", re.I)
+_RISKY = re.compile(r"(?<![a-z])(" + "|".join(sorted({re.escape(w) for w in RISKY}, key=len, reverse=True)) + r")", re.IGNORECASE)
 MAX_PROPOSALS = 200
 KEEP_S = 120 * 86400  # done marks, plans and edits older than this are pruned
 _lock = threading.Lock()

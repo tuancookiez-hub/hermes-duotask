@@ -27,7 +27,7 @@ def home() -> Path:
         from hermes_constants import get_hermes_home  # the gateway process has it
 
         return Path(get_hermes_home())
-    except Exception:
+    except Exception:  # noqa: BLE001 - outside the gateway hermes_constants may be missing or broken
         env = os.environ.get("HERMES_HOME")
         return Path(env) if env else Path.home() / ".hermes"
 
@@ -66,7 +66,7 @@ def asks(reply: str) -> bool:
     return any(line.rstrip("*_ )").endswith("?") for line in tail)
 
 
-MEDIA = re.compile(r"^\s*MEDIA:(\S.*?)\s*$", re.M)
+MEDIA = re.compile(r"^\s*MEDIA:(\S.*?)\s*$", re.MULTILINE)
 
 
 def files(reply: str) -> list[str]:
