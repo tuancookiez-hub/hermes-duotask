@@ -1,6 +1,8 @@
 # DuoTask
 
-A Claude Duet-style home for Hermes Desktop: you and Hermes, working the same to-do list.
+**Do your task, together.** A home for your Hermes work in Desktop: you and Hermes, working the same to-do list.
+
+*Duo* because it works with you; *Du* as in do your task.
 
 ![DuoTask](docs/banner.png)
 
@@ -28,9 +30,9 @@ has an **Undo**.
 
 ## What you get
 
-- **Everything:** one feed with your talk with DuoTask (a fresh DuoTask chat each day), every other
-  chat's replies as updates under that task's name, the files they made as cards, "Started …" lines and
-  the follow-ups DuoTask sent.
+- **Everything:** your conversation with DuoTask (a fresh DuoTask chat each day, one continuous thread).
+  Ask what is going on, what needs you, or for a summary, and hand it new work; it names tasks as links.
+  Small lines mark the tasks it started and the follow-ups it sent. Other chats' replies stay in their tasks.
 - **Morning brief** at a time you pick (default 08:00): Needs you, Ready for review, Still going or
   stuck, Yesterday, Do next. It also corrects out-of-date task cards and suggests follow-ups.
 - **Tasks:** Important (by priority, recency or status) and Resolved, with All / Suggested / Scheduled

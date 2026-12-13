@@ -48,17 +48,14 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_feed_mixes_duotask_talk_with_task_updates(home):
+def test_everything_is_only_the_conversation_with_duotask(home):
     with tasks.connect() as conn:
         items = tasks.feed(conn, {"duo"}, time.time() - 3600, time.time())
-    kinds = [(i["kind"], i.get("text", i.get("title"))[:20]) for i in items]
-    assert ("update", "Shipped.\nMEDIA:C:/ou") in kinds
+    kinds = [(i["kind"], i.get("text", "")[:20]) for i in items]
     assert ("me", "what's on?") in kinds and ("duo", "One task is ready.") in kinds
+    assert {i["kind"] for i in items} <= {"me", "duo"}  # other chats' replies stay in their tasks
+    assert not any("Shipped" in t for _, t in kinds)
     assert not any(k == "me" and t == "setup" for k, t in kinds)  # hidden setup prompt stays out
-    assert not any("secret" in t for _, t in kinds)  # subagents stay out
-    assert [i["kind"] for i in items if i["kind"] == "started"] == ["started"]  # only the real task, not DuoTask's own chat
-    update = next(i for i in items if i["kind"] == "update")
-    assert update["files"] == ["C:/out/site.zip"] and update["task"] == "task"
 
 
 def test_made_files(home):

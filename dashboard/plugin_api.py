@@ -89,10 +89,15 @@ def feed(before: float = 0, days: float = 3, limit: int = 150):
         state = store.read()
         mine = _everything_ids(conn, state)
         items = core.feed(conn, mine, since, until, limit=min(max(limit, 10), 400))
-        settled = [p for p in state["proposals"]
-                   if p["state"] in ("sent", "auto") and p.get("kind", "followup") == "followup" and since <= p.get("settled_at", 0) < until]
-        items += [{"kind": "followup", "id": "p" + p["pid"], "at": p["settled_at"], "task": p["task"],
-                   "text": p["message"], "reason": p["reason"], "auto": p["state"] == "auto"} for p in settled]
+        # What DuoTask did on your behalf shows as small lines in the thread: tasks it started, follow-ups it sent.
+        settled = [p for p in state["proposals"] if p["state"] in ("sent", "auto") and since <= p.get("settled_at", 0) < until]
+        for p in settled:
+            if p.get("kind") == "new":
+                if p.get("task"):
+                    items.append({"kind": "started", "id": "p" + p["pid"], "at": p["settled_at"], "task": p["task"], "title": p.get("reason") or ""})
+            else:
+                items.append({"kind": "followup", "id": "p" + p["pid"], "at": p["settled_at"], "task": p["task"],
+                              "text": p["message"], "reason": p["reason"], "auto": p["state"] == "auto"})
         items.sort(key=lambda i: i["at"])
         return {"items": items, "since": since, "until": until, "everything": sorted(mine)}
 
@@ -207,4 +212,4 @@ def proposal(body: dict):
     pid, state = str(body.get("pid") or ""), str(body.get("state") or "")
     if state not in ("sent", "auto", "dismissed", "failed"):
         return {"ok": False, "error": "Unknown state."}
-    return _answer(lambda _: {"proposal": store.settle(pid, state)}, db=False)
+    return _answer(lambda _: {"proposal": store.settle(pid, state, task=str(body.get("task") or ""))}, db=False)

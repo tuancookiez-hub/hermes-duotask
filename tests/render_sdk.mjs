@@ -43,9 +43,11 @@ const DEMO = {
     { kind: 'duo', id: 'b1', at: now - 4 * 3600, text: "**Your brief.** Here's what matters:\n\n**Needs you**\n- [Choose the first small app to ship](#duotask:a): pick one of three ideas.\n\n**Ready for review**\n- [Fix the pages Google is skipping](#duotask:m): four fixes written up.\n\n**Do next:** answer the app question; the build plan starts as soon as you do.", files: [] },
     { kind: 'me', id: 'u1', at: now - 3.9 * 3600, text: "What's still going?" },
     { kind: 'duo', id: 'b2', at: now - 3.9 * 3600 + 20, text: 'One task is working: the Android build is re-running its tests. Developer enrollment is waiting on Apple Developer Support.', files: [] },
-    { kind: 'started', id: 's1', at: now - 2.1 * 3600, task: 'r', title: '', cwd: 'D:/projects/site' },
-    { kind: 'update', id: 'x1', at: now - 2 * 3600, task: 'r', title: '', text: 'The App ideas doc now targets a worldwide audience. A text idle RPG ranks first, followed by a pay-once bill splitter.\nMEDIA:D:/projects/site/notes/app-ideas.docx', files: ['D:/projects/site/notes/app-ideas.docx'] },
-    { kind: 'update', id: 'x2', at: now - 1020, task: 'a', title: '', text: "I'd ship the daily puzzle first. It's the quickest way to test the whole route to the store. Should I plan it?", files: [] }
+    { kind: 'me', id: 'u2', at: now - 2.2 * 3600, text: 'Rework the app ideas doc for a worldwide audience.' },
+    { kind: 'duo', id: 'b3', at: now - 2.2 * 3600 + 15, text: "On it. I've started it as its own task.", files: [] },
+    { kind: 'started', id: 's1', at: now - 2.2 * 3600 + 20, task: 'r', title: '' },
+    { kind: 'me', id: 'u3', at: now - 1100, text: 'Anything new?' },
+    { kind: 'duo', id: 'b4', at: now - 1080, text: "[Rework app ideas for a worldwide audience](#duotask:r) is ready for review: the doc now targets English speakers everywhere, and an idle RPG ranks first.\n\n[Choose the first small app to ship](#duotask:a) needs you: it recommends the daily puzzle and asks whether to plan it.", files: ['D:/projects/site/notes/app-ideas.docx'] }
   ] },
   task: { steps: [{ role: 'user', text: 'Which small app should I ship first?' }, { role: 'assistant', text: "I'd ship the daily puzzle first. Should I plan it?" }] },
   files: { ok: true, files: [{ path: 'D:/projects/site/notes/app-ideas.docx', task: 'r', title: '', at: now - 7200 }] }

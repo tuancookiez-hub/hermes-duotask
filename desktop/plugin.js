@@ -1,11 +1,11 @@
 /**
  * DuoTask — Desktop plugin
  *
- * A Claude Duet-style home for your Hermes work.
+ * DuoTask: do your task, together. A home for your Hermes work.
  *
- * - Everything: one feed. Your talk with DuoTask (a fresh DuoTask chat each day, opened by a morning
- *   brief), plus every other chat's replies shown as updates under that task's name, the files they made,
- *   and the follow-ups DuoTask sent.
+ * - Everything: your conversation with DuoTask (a fresh DuoTask chat each day, opened by a morning
+ *   brief), with small lines for the tasks it started and the follow-ups it sent. Other chats' replies
+ *   stay in their tasks.
  * - Tasks: each recent chat as a task with a status (Working, Needs input, Ready for review, Waiting on
  *   someone, Stopped, Snoozed, Done) and a plan card (goal, steps, what it waits on). A side panel shows
  *   the task as an Overview or as its Chat, with Reply to task and Mark as done.
@@ -484,9 +484,8 @@ async function runProposal(p, approved) {
     // The backend hands each proposal to one caller only, and refuses a risky one without your Do it.
     claimed = (await rest('/claim', { method: 'POST', body: { pid: p.pid, approved } })).proposal
     if (!claimed) return
-    if (p.kind === 'new') await addTask(p.message)
-    else await send(p.task, p.message)
-    await rest('/proposal', { method: 'POST', body: { pid: p.pid, state: approved ? 'sent' : 'auto' } })
+    const started = p.kind === 'new' ? await addTask(p.message) : (await send(p.task, p.message), null)
+    await rest('/proposal', { method: 'POST', body: { pid: p.pid, state: approved ? 'sent' : 'auto', task: started || '' } })
     if (approved) host.notify({ kind: 'success', message: p.kind === 'new' ? 'Task started.' : 'Follow-up sent.' })
   } catch (err) {
     if (claimed) await rest('/proposal', { method: 'POST', body: { pid: p.pid, state: 'failed' } }).catch(() => null)
@@ -542,6 +541,8 @@ const CSS = `
 .dt-col{display:flex;flex-direction:column;min-height:0;min-width:0}
 .dt-nav{border-right:1px solid var(--dtp-line);padding:12px 8px;gap:2px;overflow:auto}
 .dt-brand{display:flex;align-items:center;gap:8px;font-weight:600;font-size:15px;padding:4px 10px 12px;font-family:var(--portal-font-display,inherit)}
+.dt-brandname{display:flex;flex-direction:column;line-height:1.2}
+.dt-brandname small{font-size:11px;font-weight:400;color:var(--dtp-text3);font-family:var(--portal-font-body,inherit)}
 .dt-brand .dt-mark{color:var(--dtp-ink)}
 .dt-navi{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:8px;border:0;background:none;color:var(--dtp-text2);
  cursor:pointer;font:inherit;width:100%;text-align:left}
@@ -637,12 +638,12 @@ const CSS = `
 .dt-bar-title{flex:1;min-width:0;display:flex;align-items:center;gap:8px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dt-detail{flex:1;overflow:auto;min-height:0}
 .dt-scrollwrap{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
-.dt-jump{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);z-index:5;display:inline-flex;align-items:center;gap:6px;
- padding:6px 14px;border-radius:999px;border:1px solid var(--dtp-line);background:var(--portal-surface-floating,var(--ui-bg-elevated,var(--ui-bg-editor)));
- color:var(--dtp-text);font:inherit;font-weight:500;cursor:pointer;box-shadow:0 6px 20px color-mix(in oklab,black 35%,transparent);
- animation:dt-jumpin .2s cubic-bezier(.3,.8,.2,1)}
-.dt-jump:hover{border-color:var(--dtp-text3)}
-@keyframes dt-jumpin{from{opacity:0;transform:translate(-50%,6px)}to{opacity:1;transform:translateX(-50%)}}
+.dt-jump{position:absolute;right:20px;bottom:14px;z-index:5;width:38px;height:38px;display:inline-flex;align-items:center;justify-content:center;
+ padding:0;border-radius:50%;border:1px solid var(--dtp-line);background:var(--portal-surface-floating,var(--ui-bg-elevated,var(--ui-bg-editor)));
+ color:var(--dtp-text);cursor:pointer;box-shadow:0 6px 20px color-mix(in oklab,black 35%,transparent);animation:dt-jumpin .2s cubic-bezier(.3,.8,.2,1)}
+.dt-jump .codicon{font-size:18px}
+.dt-jump:hover{border-color:var(--dtp-text3);transform:translateY(-1px)}
+@keyframes dt-jumpin{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .dt-inner{max-width:760px;margin:0 auto;padding:26px 28px 20px}
 .dt-dh{font-size:21px;font-weight:600;line-height:1.3;margin:0 0 8px;font-family:var(--portal-font-display,inherit)}
 .dt-sum{color:var(--dtp-text2);line-height:1.55;margin:0 0 8px}
@@ -778,7 +779,7 @@ function IconButton({ name, tip, onClick, disabled, on }) {
 
 const TONE = { working: 'var(--dtp-accent)', needs_input: 'var(--dtp-needs)', review: 'var(--dtp-ready)', done: 'var(--dtp-ready)' }
 
-/** Duet-style progress ring: an arc for how far along it is, dots when it waits, filled with a tick when done. */
+/** Progress ring: an arc for how far along it is, dots when it waits, filled with a tick when done. */
 function Ring({ status, progress, size = 16 }) {
   const r = 6.25
   const c = 2 * Math.PI * r
@@ -980,7 +981,7 @@ function Nav({ rows, counts }) {
   return jsxs('div', {
     className: 'dt-col dt-nav',
     children: [
-      jsxs('div', { className: 'dt-brand', children: [jsx('span', { className: 'dt-mark', children: icon('sparkle') }), 'DuoTask'] }),
+      jsxs('div', { className: 'dt-brand', children: [jsx('span', { className: 'dt-mark', children: icon('sparkle') }, 'm'), jsxs('span', { className: 'dt-brandname', children: ['DuoTask', jsx('small', { children: 'Do your task, together' }, 's')] }, 'n')] }),
       item('everything', 'layers', 'Everything'),
       item('tasks', 'checklist', 'Tasks', counts.needs ? `${counts.needs} need you` : ''),
       item('files', 'files', 'Files'),
@@ -1117,8 +1118,8 @@ function Feed({ byId, data, split }) {
                   className: 'dt-empty',
                   children: [
                     jsx('div', { className: 'dt-spark', style: { fontSize: 26 }, children: icon('sparkle') }),
-                    jsx('b', { children: 'Everything starts here' }),
-                    'Updates from all your chats land in this feed. Ask DuoTask what is going on, or start with a brief.'
+                    jsx('b', { children: 'Do your task, together' }),
+                    'Ask DuoTask what is going on across your chats, hand it new work, or start with today\'s brief.'
                   ]
                 })
               : null,
@@ -1135,9 +1136,8 @@ function Feed({ byId, data, split }) {
                     className: 'dt-event',
                     children: [
                       icon('play-circle'),
-                      'Started ',
+                      'DuoTask started ',
                       jsx(TaskLink, { id: b.task, children: byId[b.task]?.title || b.title || 'a task' }),
-                      b.cwd ? ` · ${fileName(b.cwd)}` : '',
                       ' · ',
                       jsx(TaskLink, { onClick: () => openChat(b.task), children: 'Open session' })
                     ]
@@ -1512,7 +1512,7 @@ function ChatView({ row }) {
   })
 }
 
-/** Duet-style switch: one small card tucked above the reply box. It previews the other view (the task's
+/** Overview/Chat switch: one small card tucked above the reply box. It previews the other view (the task's
  *  ring and a summary line, or a chat bubble) and names it on hover. */
 /** A scroll area that stays pinned to the newest content while you are at the bottom, and offers a
  *  "Jump to latest" button whenever you are not (after scrolling up, or when the view lands at the top). */
@@ -1556,7 +1556,7 @@ function Scroller({ children, stick, reset, follow }) {
     children: [
       jsx('div', { ref: box, className: 'dt-detail', onScroll: measure, children }, 'b'),
       away
-        ? jsxs('button', { type: 'button', className: 'dt-jump', onClick: () => toBottom(true), children: [icon('arrow-down'), 'Jump to latest'] }, 'j')
+        ? jsx('button', { type: 'button', className: 'dt-jump', title: 'Jump to latest', 'aria-label': 'Jump to latest', onClick: () => toBottom(true), children: icon('arrow-down') }, 'j')
         : null
     ]
   })
@@ -1812,7 +1812,7 @@ export default {
     ctx.registerMany([
       { id: 'page', area: ROUTES_AREA, data: { path: ROUTE }, render: () => jsx(Page, {}) },
       { id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: ROUTE, label: 'DuoTask', codicon: 'checklist' } },
-      { id: 'open', area: PALETTE_AREA, data: { id: 'duotask.open', label: 'DuoTask: Open', keywords: ['tasks', 'duet', 'todo', 'brief'], run: () => host.navigate(ROUTE) } },
+      { id: 'open', area: PALETTE_AREA, data: { id: 'duotask.open', label: 'DuoTask: Open', keywords: ['tasks', 'todo', 'brief', 'duo'], run: () => host.navigate(ROUTE) } },
       { id: 'brief', area: PALETTE_AREA, data: { id: 'duotask.brief', label: 'DuoTask: Write a brief now', keywords: ['brief', 'summary'], run: () => { host.navigate(ROUTE); runBrief(true) } } }
     ])
   }

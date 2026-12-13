@@ -196,7 +196,7 @@ class Store:
             return proposal
         return self._change(fn)
 
-    def settle(self, pid: str, state: str) -> dict | None:
+    def settle(self, pid: str, state: str, task: str = "") -> dict | None:
         """Record how a proposal ended. Sending one needs an earlier claim (see ``claim``)."""
         def fn(data):
             for p in data["proposals"]:
@@ -210,6 +210,8 @@ class Store:
                     return {}
                 p["state"] = state
                 p["settled_at"] = self._clock()
+                if task and p.get("kind") == "new" and not p.get("task"):
+                    p["task"] = task[:200]  # the chat a started task became, for its "Started" line
                 return p
             return {}
         return self._change(fn) or None

@@ -167,44 +167,33 @@ def _skip(s) -> bool:
 
 
 def feed(conn, everything: set[str], since: float, until: float, limit: int = 120) -> list[dict]:
-    """The Everything stream between two times, oldest first.
+    """The Everything thread between two times, oldest first: your talk with DuoTask only.
 
-    Items: ``me`` / ``duo`` (the DuoTask chats' own turns), ``update`` (another chat's final reply) and
-    ``started`` (a chat began). Tool chatter, hidden setup prompts and machinery chats are left out.
+    Items are ``me`` (your messages) and ``duo`` (DuoTask's answers) from the DuoTask chats. Other chats'
+    replies stay in their tasks; DuoTask mentions them when it reports, as in a conversation.
     """
+    ids = sorted(everything)
+    if not ids:
+        return []
+    marks = ",".join("?" * len(ids))
     rows = conn.execute(
-        "select m.id, m.session_id, m.role, m.content, m.display_kind, m.finish_reason, m.timestamp, "
-        "s.title, s.source, s.hidden, s.archived, s.cwd from messages m join sessions s on s.id = m.session_id "
-        "where m.timestamp >= ? and m.timestamp < ? and coalesce(m.active, 1) = 1 and m.role in ('user', 'assistant') "
-        "order by m.timestamp desc limit ?",
-        (since, until, limit * 6),
+        f"select id, session_id, role, content, display_kind, finish_reason, timestamp from messages "
+        f"where session_id in ({marks}) and timestamp >= ? and timestamp < ? and coalesce(active, 1) = 1 "
+        f"and role in ('user', 'assistant') order by timestamp desc limit ?",
+        (*ids, since, until, limit * 4),
     ).fetchall()
     items = []
     for r in rows:
-        if _skip(r) or (r["display_kind"] or None) in QUIET_KINDS or r["display_kind"] == "failed_turn":
+        if (r["display_kind"] or None) in QUIET_KINDS or r["display_kind"] == "failed_turn":
             continue
         text = text_of(r["content"])
         if not text:
             continue
-        mine = r["session_id"] in everything
         if r["role"] == "user":
-            if mine:
-                items.append({"kind": "me", "id": f"m{r['id']}", "at": r["timestamp"], "text": clip(text, 4000), "session": r["session_id"]})
-            continue
-        if r["finish_reason"] != "stop":
-            continue
-        base = {"id": f"m{r['id']}", "at": r["timestamp"], "text": clip(text, 6000), "files": files(text)}
-        items.append({**base, "kind": "duo", "session": r["session_id"]} if mine
-                     else {**base, "kind": "update", "task": r["session_id"], "title": r["title"] or ""})
-    started = conn.execute(
-        "select * from sessions where started_at >= ? and started_at < ? and coalesce(message_count, 0) > 0 "
-        "order by started_at desc limit ?",
-        (since, until, limit),
-    ).fetchall()
-    for s in started:
-        if not _skip(s) and s["id"] not in everything:
-            items.append({"kind": "started", "id": f"s{s['id']}", "at": s["started_at"], "task": s["id"],
-                          "title": s["title"] or "", "cwd": s["cwd"]})
+            items.append({"kind": "me", "id": f"m{r['id']}", "at": r["timestamp"], "text": clip(text, 4000), "session": r["session_id"]})
+        elif r["finish_reason"] == "stop":
+            items.append({"kind": "duo", "id": f"m{r['id']}", "at": r["timestamp"], "text": clip(text, 6000),
+                          "files": files(text), "session": r["session_id"]})
     items.sort(key=lambda i: i["at"])
     return items[-limit:]
 
