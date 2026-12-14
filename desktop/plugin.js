@@ -876,6 +876,10 @@ const CSS = `
 .dt-decide-btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:4px}
 .dt-decide-btns .dt-btn{justify-content:center}
 .dt-chips .dt-scan{margin-right:2px}
+.dt-page .dt-field textarea{field-sizing:content;resize:none}
+/* Keep the feed's layout separate from the message box, so typing never re-lays out the conversation. */
+.dt-page .dt-detail{contain:content}
+.dt-page .dt-compose{contain:layout style}
 .dt-filegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;padding:4px 16px 16px}
 .dt-filegrid .dt-file{max-width:none}
 `
@@ -1013,8 +1017,10 @@ function Composer({ placeholder, onSend, children }) {
   const [busy, setBusy] = useState(false)
   const box = useRef(null)
   useEffect(() => {
+    // Reading scrollHeight forces a layout of the whole page on every keystroke, which is slow next to
+    // a long feed. Chromium sizes the box itself with field-sizing; the measure is only a fallback.
     const el = box.current
-    if (!el) return
+    if (!el || CSS.supports?.('field-sizing', 'content')) return
     el.style.height = 'auto'
     el.style.height = Math.max(44, Math.min(el.scrollHeight, 160)) + 'px'
   }, [text])
@@ -1075,7 +1081,11 @@ function useSources() {
 }
 
 async function setSource(key, on) {
-  await rest('/sources', { method: 'POST', body: { key, on } })
+  try {
+    await rest('/sources', { method: 'POST', body: { key, on } })
+  } catch (err) {
+    host.notify?.({ kind: 'error', title: 'DuoTask could not save that', message: `${err?.message || err} Run hermes gateway restart, then try again.` })
+  }
   refresh()
 }
 

@@ -24,10 +24,20 @@ if _NAME not in sys.modules:
     _module = importlib.util.module_from_spec(_spec)
     sys.modules[_NAME] = _module
     _spec.loader.exec_module(_module)
-core = importlib.import_module(_NAME + ".duocore.tasks")
-store_module = importlib.import_module(_NAME + ".duocore.store")
-tools = importlib.import_module(_NAME + ".duocore.tools")
-sources = importlib.import_module(_NAME + ".duocore.sources")
+
+def _fresh(name):
+    """Import, or re-import when this file is reloaded after an update, so routes never run stale helpers."""
+    module = sys.modules.get(f"{_NAME}.duocore.{name}")
+    return importlib.reload(module) if module else importlib.import_module(f"{_NAME}.duocore.{name}")
+
+
+# Dependency order: each module is reloaded after the ones it imports.
+core = _fresh("tasks")
+store_module = _fresh("store")
+_fresh("claude_code")
+_fresh("codex")
+sources = _fresh("sources")
+tools = _fresh("tools")
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
