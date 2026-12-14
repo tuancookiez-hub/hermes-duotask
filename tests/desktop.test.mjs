@@ -6,7 +6,7 @@ import { test } from 'node:test'
 register('./desktop_stubs.mjs', import.meta.url)
 const { app } = await import('./desktop_sdk_stub.mjs')
 const mod = await import('../desktop/plugin.js')
-const { statusOf, rowOf, parseCard, firstSentence, fileKind, groupFeed, briefDue, todayKey, bodyOf, groupsOf } = mod.internals
+const { statusOf, rowOf, parseCard, firstSentence, fileKind, groupFeed, briefDue, todayKey, bodyOf, groupsOf, projectOf, chipMatch, isFolded } = mod.internals
 
 const live = (extra = {}) => ({ live: {}, pending: {}, ...extra })
 const task = (extra = {}) => ({ id: 'a', state: 'review', status: 'review', revision: '4:1', message_count: 4, last_reply: 'All done. Tests pass.', asks: [], ...extra })
@@ -60,13 +60,20 @@ test('the brief is due once a day, after its time', () => {
   assert.equal(todayKey(at9), '2026-12-13')
 })
 
-test('groups: Important by priority or recency, Resolved, status sections, hidden statuses', () => {
-  const rows = [['review', 5], ['needs_input', 1], ['done', 9], ['working', 2], ['waiting', 8]].map(([status, at], i) => ({ status, title: 't' + i, line: '', task: { title: '', updated_at: at } }))
+test('groups: Important, Ready for review, Resolved; status, project and agent grouping; hidden statuses', () => {
+  const rows = [['review', 5], ['needs_input', 1], ['done', 9], ['working', 2], ['waiting', 8]].map(([status, at], i) => ({ status, title: 't' + i, line: '', task: { title: '', updated_at: at, cwd: i % 2 ? 'F:\\MapLocal' : 'C:\\Users\\me' } }))
   const names = (groups) => groups.map(([name, , list]) => `${name}:${list.map((r) => r.status).join(',')}`)
-  assert.deepEqual(names(groupsOf(rows, 'priority', [], '')), ['important:needs_input,working,review,waiting', 'done:done'])
-  assert.deepEqual(names(groupsOf(rows, 'recent', [], '')), ['important:waiting,review,working,needs_input', 'done:done'])
-  assert.deepEqual(names(groupsOf(rows, 'priority', ['waiting', 'done'], '')), ['important:needs_input,working,review', 'done:'])
-  assert.equal(groupsOf(rows, 'status', [], '').length, 7)
+  assert.deepEqual(names(groupsOf(rows, { sort: 'priority' })), ['important:needs_input,working,waiting', 'review:review', 'done:done'])
+  assert.deepEqual(names(groupsOf(rows, { sort: 'recent' })), ['important:waiting,working,needs_input', 'review:review', 'done:done'])
+  assert.deepEqual(names(groupsOf(rows, { hidden: ['waiting', 'done'] })), ['important:needs_input,working', 'review:review', 'done:'])
+  assert.equal(groupsOf(rows, { sort: 'status' }).length, 7)
+  assert.deepEqual(names(groupsOf(rows, { group: 'project' })), ['project:MapLocal:needs_input,working', 'project:Other:review,waiting', 'done:done'])
+  assert.deepEqual(names(groupsOf(rows, { chips: ['st:needs', 'st:working'] })), ['important:needs_input,working', 'review:', 'done:'])
+  assert.deepEqual(names(groupsOf(rows, { words: 'maplocal needs' })), ['important:needs_input', 'review:', 'done:'])
+  assert.equal(projectOf(rows[0]), 'Other')
+  assert.equal(chipMatch(['pr:MapLocal'])(rows[1]), true)
+  assert.equal(isFolded('review', {}), true)
+  assert.equal(isFolded('review', { review: false }), false)
 })
 
 test('review rings sit near full; other progress follows the plan steps', () => {

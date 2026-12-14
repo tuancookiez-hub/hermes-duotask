@@ -70,7 +70,7 @@ let ctx = null
 
 /* ─── State ──────────────────────────────────────────────────────────────── */
 
-const $settings = atom({ ai: true, days: 7, notify: true, brief: true, briefAt: '08:00', follow: false, inbox: false, sort: 'priority', hidden: [] })
+const $settings = atom({ ai: true, days: 7, notify: true, brief: true, briefAt: '08:00', follow: false, inbox: false, sort: 'priority', group: 'none', hidden: [], chips: [], folded: {} })
 const $view = atom('everything') // 'everything' | 'tasks'
 const $selected = atom(null) // stored task id shown in the side panel
 const $mode = atom('overview') // 'overview' | 'chat'
@@ -880,6 +880,17 @@ const CSS = `
 /* Keep the feed's layout separate from the message box, so typing never re-lays out the conversation. */
 .dt-page .dt-detail{contain:content}
 .dt-page .dt-compose{contain:layout style}
+.dt-fchips{display:flex;gap:6px;flex-wrap:wrap;padding:0 12px 10px}
+.dt-fchip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;border:1px solid var(--dtp-line);background:none;color:var(--dtp-text2);font:inherit;font-size:12px;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.dt-fchip span{color:var(--dtp-text3);font-size:11px}
+.dt-fchip:hover{border-color:var(--dtp-text3);color:var(--dtp-text)}
+.dt-fchip.dt-on{background:color-mix(in oklab,var(--dtp-accent) 20%,transparent);border-color:color-mix(in oklab,var(--dtp-accent) 60%,transparent);color:var(--dtp-text)}
+.dt-fchip.dt-on span{color:var(--dtp-text2)}
+.dt-fclear{background:none;border:0;color:var(--dtp-text3);font:inherit;font-size:12px;cursor:pointer;padding:3px 6px}
+.dt-fclear:hover{color:var(--dtp-text)}
+.dt-hit{background:color-mix(in oklab,var(--dtp-accent) 35%,transparent);color:inherit;border-radius:3px;padding:0 1px}
+.dt-hits{color:var(--dtp-text3);font-size:12px;white-space:nowrap}
+.dt-sec .dt-n{margin-left:2px}
 .dt-filegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;padding:4px 16px 16px}
 .dt-filegrid .dt-file{max-width:none}
 `
@@ -1102,7 +1113,7 @@ function SourcePrompt() {
         className: 'dt-asktext dt-wrap',
         children: [
           jsx('b', { children: `Show your ${next.label} sessions here?` }, 'b'),
-          ` DuoTask found ${next.recent} from this week on this computer. It only reads them (${next.where}); it never changes or continues them.`
+          ` ${next.recent} were active this week. Finished ones go to Ready for review, so only what still needs something stays at the top. Read-only (${next.where}): DuoTask never changes or continues them.`
         ]
       }, 't'),
       jsx('button', { type: 'button', className: 'dt-btn dt-primary', onClick: () => setSource(next.key, true), children: 'Show them' }, 'y'),
@@ -1418,7 +1429,7 @@ const TICK = (done) =>
         children: jsx('path', { className: 'dt-tickpath', d: 'M4.6 8.4l2.3 2.3 4.5-4.8', fill: 'none', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' })
       })
 
-function Row({ row, selected }) {
+function Row({ row, selected, words }) {
   const planning = useKey($planning, row.task.id)
   const [pop, setPop] = useState(false)
   return jsxs('div', {
@@ -1451,7 +1462,7 @@ function Row({ row, selected }) {
             },
             children: [jsx(Ring, { status: row.status, progress: row.progress }, 'r'), jsx('span', { className: 'dt-tickmark', children: TICK(row.status === 'done') }, 'c')]
           }),
-      jsxs('div', { className: 'dt-title', children: [row.task.rank ? jsx('span', { className: 'dt-rank', title: row.task.rank_why || 'From your last scan', children: row.task.rank }, 'n') : null, row.title] }),
+      jsxs('div', { className: 'dt-title', children: [row.task.rank ? jsx('span', { className: 'dt-rank', title: row.task.rank_why || 'From your last scan', children: row.task.rank }, 'n') : null, ...[].concat(marked(row.title, words))] }),
       jsx('div', { className: 'dt-age', children: planning ? jsx(Spin, {}) : ago(row.task.updated_at) }),
       jsxs('div', {
         className: 'dt-sub',
@@ -1469,18 +1480,20 @@ function Row({ row, selected }) {
   })
 }
 
-function Section({ name, label, rows, selected }) {
-  const [open, setOpen] = useState(name !== 'snoozed' && name !== 'stopped' && name !== 'done')
+function Section({ name, label, rows, selected, words }) {
+  const folded = useValue($settings).folded
+  const open = !isFolded(name, folded)
   if (!rows.length) return null
   return jsxs(Fragment, {
     children: [
       jsxs('button', {
         type: 'button',
         className: 'dt-sec',
-        onClick: () => setOpen(!open),
-        children: [label, jsx('span', { className: 'dt-n', children: `· ${rows.length}` }), icon(open ? 'chevron-down' : 'chevron-right')]
+        'aria-expanded': open,
+        onClick: () => saveSettings({ folded: { ...(folded || {}), [name]: open } }),
+        children: [icon(open ? 'chevron-down' : 'chevron-right'), label, jsx('span', { className: 'dt-n', children: rows.length })]
       }),
-      open ? rows.map((row) => jsx(Row, { row, selected: selected === row.task.id }, row.task.id)) : null
+      open ? rows.map((row) => jsx(Row, { row, selected: selected === row.task.id, words }, row.task.id)) : null
     ]
   })
 }
@@ -1514,21 +1527,96 @@ function AddTask() {
 const PRIORITY = ['needs_input', 'working', 'review', 'waiting', 'stopped', 'snoozed']
 const SECTION_LABEL = Object.fromEntries(SECTIONS)
 
-/** The list's groups: Important then Resolved (Priority or Recent order), or one section per status. */
-function groupsOf(all, sort, hidden, words) {
-  const match = (r) => !words || `${r.title} ${r.line} ${r.task.title}`.toLowerCase().includes(words)
+const AGENT_OF = (r) => AGENTS[r.task.source] || 'Hermes'
+
+/** The project a task belongs to: the agent's project, else its working folder's name. */
+function projectOf(r) {
+  if (r.task.project) return r.task.project
+  const cwd = String(r.task.cwd || '').replace(/[\\/]+$/, '')
+  if (!cwd || /^[A-Za-z]:[\\/]Users[\\/][^\\/]+$/i.test(cwd) || /^\/(home|Users)\/[^/]+$/.test(cwd)) return 'Other'
+  if (/[\\/](AppData|\.cache|scratch)[\\/]/i.test(cwd)) return 'Other'
+  return fileName(cwd)
+}
+
+/** Words of the search box; every word must appear in the title, status line, project, agent or status. */
+function matcher(words) {
+  const terms = String(words || '').toLowerCase().split(/\s+/).filter(Boolean)
+  if (!terms.length) return () => true
+  return (r) => {
+    const hay = `${r.title} ${r.line} ${r.task.title} ${projectOf(r)} ${AGENT_OF(r)} ${LABEL[r.status]}`.toLowerCase()
+    return terms.every((t) => hay.includes(t))
+  }
+}
+
+/** Filter chips: statuses, agents and projects. Within a kind any chip matches; across kinds all must. */
+function chipMatch(chips) {
+  const kinds = { st: [], ag: [], pr: [] }
+  ;(chips || []).forEach((c) => {
+    const [kind, value] = String(c).split(':')
+    if (kinds[kind]) kinds[kind].push(value)
+  })
+  return (r) =>
+    (!kinds.st.length || kinds.st.includes(r.status === 'needs_input' ? 'needs' : r.status)) &&
+    (!kinds.ag.length || kinds.ag.includes(AGENT_OF(r))) &&
+    (!kinds.pr.length || kinds.pr.includes(projectOf(r)))
+}
+
+/** The list's sections as [name, label, rows]. Ready for review gets its own (folded) section so the
+ *  top of the list is what needs you or is still moving; a scanned task stays up top whatever its status. */
+function groupsOf(all, opts = {}) {
+  const sort = opts.sort || 'priority'
+  const hidden = opts.hidden || []
+  const keep = (r) => !hidden.includes(r.status) && matcher(opts.words)(r) && chipMatch(opts.chips)(r)
   const recent = (a, b) => b.task.updated_at - a.task.updated_at
-  const open = all.filter((r) => r.status !== 'done' && !hidden.includes(r.status) && match(r))
-  const done = all.filter((r) => r.status === 'done' && !hidden.includes('done') && match(r)).sort(recent)
-  if (sort === 'status')
-    return [...PRIORITY.map((st) => [st, SECTION_LABEL[st], open.filter((r) => r.status === st).sort(recent)]), ['done', 'Resolved', done]]
-  // After a scan, its order leads; everything it didn't rank follows by status.
   const ranked = (r) => (r.task.rank ? r.task.rank : 999)
-  const important =
-    sort === 'recent'
-      ? [...open].sort(recent)
-      : [...open].sort((a, b) => ranked(a) - ranked(b) || PRIORITY.indexOf(a.status) - PRIORITY.indexOf(b.status) || recent(a, b))
-  return [['important', 'Important', important], ['done', 'Resolved', done]]
+  const order = sort === 'recent' ? recent : (a, b) => ranked(a) - ranked(b) || PRIORITY.indexOf(a.status) - PRIORITY.indexOf(b.status) || recent(a, b)
+  const open = all.filter((r) => r.status !== 'done' && keep(r)).sort(order)
+  const done = all.filter((r) => r.status === 'done' && keep(r)).sort(recent)
+  if (sort === 'status')
+    return [...PRIORITY.map((st) => [st, SECTION_LABEL[st], open.filter((r) => r.status === st)]), ['done', 'Resolved', done]]
+  if (opts.group === 'project' || opts.group === 'agent') {
+    const key = opts.group === 'project' ? projectOf : AGENT_OF
+    const names = [...new Set(open.map(key))].sort((x, y) => (x === 'Other') - (y === 'Other') || x.localeCompare(y))
+    return [...names.map((n) => [`${opts.group}:${n}`, n, open.filter((r) => key(r) === n)]), ['done', 'Resolved', done]]
+  }
+  const later = (r) => r.status === 'review' && !r.task.rank
+  return [['important', 'Important', open.filter((r) => !later(r))], ['review', 'Ready for review', open.filter(later)], ['done', 'Resolved', done]]
+}
+
+const FOLDED = { review: true, done: true, snoozed: true, stopped: true }
+const isFolded = (name, folded) => (name in (folded || {}) ? folded[name] : Boolean(FOLDED[name]))
+
+/** Highlight the search words in a title. */
+function marked(text, words) {
+  const terms = String(words || '').toLowerCase().split(/\s+/).filter((t) => t.length > 1)
+  if (!terms.length) return text
+  const re = new RegExp(`(${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'ig')
+  return String(text).split(re).map((part, i) => (i % 2 ? jsx('mark', { className: 'dt-hit', children: part }, i) : part))
+}
+
+/** Filter chips under the tabs: what needs you and what's moving, then agents and projects that have tasks. */
+function Chips({ all }) {
+  const s = useValue($settings)
+  const on = s.chips || []
+  const flip = (c) => saveSettings({ chips: on.includes(c) ? on.filter((x) => x !== c) : [...on, c] })
+  const open = all.filter((r) => r.status !== 'done')
+  const count = (fn) => open.filter(fn).length
+  const agents = [...new Set(open.map(AGENT_OF))]
+  const projects = [...new Set(open.map(projectOf))].filter((n) => n !== 'Other')
+  const chip = (c, label, n) =>
+    !n && !on.includes(c) ? null : jsxs('button', { type: 'button', className: 'dt-fchip' + (on.includes(c) ? ' dt-on' : ''), onClick: () => flip(c), children: [label, n ? jsx('span', { children: n }, 'n') : null] }, c)
+  const list = [
+    chip('st:needs', 'Needs me', count((r) => r.status === 'needs_input')),
+    chip('st:working', 'Working', count((r) => r.status === 'working')),
+    chip('st:waiting', 'Waiting', count((r) => r.status === 'waiting')),
+    chip('st:review', 'To review', count((r) => r.status === 'review')),
+    ...(agents.length > 1 ? agents.map((a) => chip(`ag:${a}`, a, count((r) => AGENT_OF(r) === a))) : []),
+    ...projects.sort((x, y) => count((r) => projectOf(r) === y) - count((r) => projectOf(r) === x)).slice(0, 8).map((n) => chip(`pr:${n}`, n, count((r) => projectOf(r) === n)))
+  ]
+  return jsxs('div', {
+    className: 'dt-fchips',
+    children: [...list, on.length ? jsx('button', { type: 'button', className: 'dt-fclear', onClick: () => saveSettings({ chips: [] }), children: 'Clear' }, 'clear') : null]
+  })
 }
 
 function FilterMenu() {
@@ -1564,6 +1652,9 @@ function FilterMenu() {
               children: [
                 jsx('div', { className: 'dt-mh', children: 'Sort by' }, 'h1'),
                 ...[['priority', 'Priority'], ['recent', 'Recent'], ['status', 'Status']].map(([k, l]) => item(k, l, (s.sort || 'priority') === k, () => saveSettings({ sort: k }))),
+                jsx('div', { className: 'dt-msep' }, 's0'),
+                jsx('div', { className: 'dt-mh', children: 'Group by' }, 'hg'),
+                ...[['none', 'Status'], ['project', 'Project'], ['agent', 'Agent']].map(([k, l]) => item('g' + k, l, (s.group || 'none') === k, () => saveSettings({ group: k }))),
                 jsx('div', { className: 'dt-msep' }, 's'),
                 jsx('div', { className: 'dt-mh', children: 'Filter by' }, 'h2'),
                 item('status', hidden.length ? `Status · ${hidden.length} hidden` : 'Status', false, () => setSub(!sub), icon(sub ? 'chevron-down' : 'chevron-right')),
@@ -1600,7 +1691,7 @@ function Scheduled() {
   })
 }
 
-function TaskList({ all, groups, data, byId, loading, error, backend }) {
+function TaskList({ all, groups, data, byId, loading, error, backend, onStep }) {
   const tab = useValue($tab)
   const query = useValue($query)
   const selected = useValue($selected)
@@ -1618,7 +1709,7 @@ function TaskList({ all, groups, data, byId, loading, error, backend }) {
             ? jsxs('div', { className: 'dt-empty', children: [jsx('b', { children: 'Could not read your chats' }), String(error.message || error)] })
             : !shown
               ? jsxs('div', { className: 'dt-empty', children: [jsx('b', { children: query ? 'No tasks match' : 'No tasks here' }), 'Add a task above, or start a chat.'] })
-              : groups.map(([name, label, list]) => jsx(Section, { name, label, rows: list, selected }, name))
+              : groups.map(([name, label, list]) => jsx(Section, { name, label, rows: list, selected, words: query }, name))
   return jsxs('div', {
     className: 'dt-col',
     children: [
@@ -1637,9 +1728,31 @@ function TaskList({ all, groups, data, byId, loading, error, backend }) {
           jsxs('button', { type: 'button', className: 'dt-tab' + (tab === name ? ' dt-on' : ''), onClick: () => $tab.set(name), children: [label, name === 'suggested' && suggested ? jsx('span', { className: 'dt-n', children: suggested }) : null] }, name)
         )
       }),
-      searching
-        ? jsxs('div', { className: 'dt-field', children: [icon('search'), jsx('input', { autoFocus: true, value: query, placeholder: 'Search tasks', onChange: (e) => $query.set(e.target.value) })] })
+      searching || query
+        ? jsxs('div', {
+            className: 'dt-field',
+            children: [
+              icon('search'),
+              jsx('input', {
+                autoFocus: true,
+                value: query,
+                placeholder: 'Search title, project, agent or status… ↑↓ to pick',
+                onChange: (e) => $query.set(e.target.value),
+                onKeyDown: (e) => {
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    onStep(e.key === 'ArrowDown' ? 1 : -1)
+                  } else if (e.key === 'Escape') {
+                    $query.set('')
+                    setSearching(false)
+                  }
+                }
+              }),
+              query ? jsx('span', { className: 'dt-hits', children: `${shown} found` }) : null
+            ]
+          })
         : null,
+      tab === 'all' && all.length ? jsx(Chips, { all }) : null,
       tab === 'all' ? jsx(AddTask, {}) : null,
       tab === 'all' ? jsx(SourcePrompt, {}) : null,
       backend === false
@@ -1948,13 +2061,14 @@ function Page() {
     done: all.filter((r) => r.status === 'done').length
   }
 
-  const groups = groupsOf(all, settings.sort || 'priority', view === 'tasks' ? settings.hidden || [] : [], view === 'tasks' ? query.trim().toLowerCase() : '')
-  const ordered = groups.flatMap((g) => g[2])
+  const groups = groupsOf(all, view === 'tasks' ? { sort: settings.sort, group: settings.group, hidden: settings.hidden, chips: settings.chips, words: query } : { sort: settings.sort })
+  // j/k and ↑↓ walk what you can see: folded sections are skipped.
+  const ordered = groups.filter((g) => !isFolded(g[0], settings.folded)).flatMap((g) => g[2])
   const index = ordered.findIndex((r) => r.task.id === selected)
   const current = selected ? byId[selected] || null : null
 
   const step = (delta) => {
-    const next = ordered[index + delta]
+    const next = index < 0 ? ordered[delta > 0 ? 0 : ordered.length - 1] : ordered[index + delta]
     if (next) openTask(next.task.id)
   }
 
@@ -1976,7 +2090,7 @@ function Page() {
   const backend = tasks.error ? false : tasks.data ? true : undefined
   const main =
     view === 'tasks'
-      ? jsx(TaskList, { all, groups, data: tasks.data, byId, loading: tasks.isLoading, error: tasks.error, backend })
+      ? jsx(TaskList, { all, groups, data: tasks.data, byId, loading: tasks.isLoading, error: tasks.error, backend, onStep: step })
       : jsx(Feed, { byId, data: tasks.data, split: Boolean(current) })
   const panel = current ? jsx(TaskPanel, { row: current, index, total: ordered.length, onStep: step, narrow }) : null
 
@@ -1990,7 +2104,7 @@ function Page() {
 
 /* ─── Registration ───────────────────────────────────────────────────────── */
 
-export const internals = { css: CSS, atoms: { $view, $selected, $mode, $tab }, statusOf, cardOf, lineOf, rowOf, parseCard, firstSentence, fileKind, groupFeed, todayKey, briefDue, bodyOf, groupsOf }
+export const internals = { projectOf, chipMatch, isFolded, css: CSS, atoms: { $view, $selected, $mode, $tab }, statusOf, cardOf, lineOf, rowOf, parseCard, firstSentence, fileKind, groupFeed, todayKey, briefDue, bodyOf, groupsOf }
 
 export default {
   id: ID,
