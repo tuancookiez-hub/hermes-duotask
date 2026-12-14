@@ -85,3 +85,11 @@ def test_schemas_match_handlers():
     assert set(tools.SCHEMAS) == set(tools.HANDLERS)
     for name, schema in tools.SCHEMAS.items():
         assert schema["name"] == name and schema["parameters"]["type"] == "object"
+
+
+def test_scan_order_leads_the_list_and_expires(home):
+    out = json.loads(tools.duotask_rank({"order": [{"id": "b", "why": "Apple waits on you"}, {"id": "a"}]}))
+    assert out["ok"] and out["ranked"] == 2
+    rank = tools.store.read()["rank"]
+    assert rank["ids"] == ["b", "a"] and rank["why"]["b"] == "Apple waits on you"
+    assert not json.loads(tools.duotask_rank({"order": []}))["ok"]
