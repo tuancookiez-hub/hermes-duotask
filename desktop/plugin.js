@@ -891,6 +891,20 @@ const CSS = `
 .dt-hit{background:color-mix(in oklab,var(--dtp-accent) 35%,transparent);color:inherit;border-radius:3px;padding:0 1px}
 .dt-hits{color:var(--dtp-text3);font-size:12px;white-space:nowrap}
 .dt-sec .dt-n{margin-left:2px}
+/* Concentric corners: a control sitting in a rounded box gets the box's radius minus the gap between
+ * them, so both curves share a centre and the gap stays even around the corner. */
+.dt-page .dt-menu{border-radius:12px;padding:6px}
+.dt-page .dt-mi{border-radius:6px}
+.dt-page .dt-setdays{border-radius:8px;padding:2px}
+.dt-page .dt-setdays .dt-tab{border-radius:6px}
+.dt-page .dt-field{border-radius:12px}
+.dt-page .dt-field .dt-icon{border-radius:6px}
+.dt-page .dt-ask{border-radius:16px;padding:8px 8px 8px 14px}
+.dt-page .dt-ask .dt-btn{border-radius:8px}
+.dt-page .dt-decide{border-radius:20px;padding:14px}
+.dt-page .dt-decide .dt-btn{border-radius:6px}
+.dt-page .dt-decide .dt-decide-head .dt-icon{border-radius:6px}
+.dt-page .dt-settings{border-radius:14px;padding:6px 8px}
 .dt-filegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;padding:4px 16px 16px}
 .dt-filegrid .dt-file{max-width:none}
 `
