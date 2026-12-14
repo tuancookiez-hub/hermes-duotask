@@ -129,6 +129,19 @@ def feed(before: float = 0, days: float = 3, limit: int = 150):
     return _answer(work)
 
 
+def _when(value) -> float | None:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value:
+        from datetime import datetime
+
+        try:
+            return datetime.fromisoformat(value).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
 @router.get("/scheduled")
 def scheduled():
     """Hermes routines (cron/jobs.json), read-only, in a small shape the Scheduled tab can show."""
