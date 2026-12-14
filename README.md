@@ -1,6 +1,6 @@
 # DuoTask
 
-**Do your task, together.** A home for your Hermes work in Desktop: you and Hermes, working the same to-do list.
+**Do your task, together.** A task companion for Hermes Desktop: every chat becomes a task, a morning brief and **Scan now** tell you what to do next, and one view shows what needs you.
 
 *Duo* because it works with you; *Du* as in do your task.
 
@@ -39,6 +39,9 @@ has an **Undo**.
   glance: an overview, what needs you, and where to start. Optionally (**Check my email in the brief**, off
   by default) it also reads the last day of email through the email tools you have connected to Hermes,
   read-only, and adds up to three emails that need you.
+- **Scan now:** a button on Everything and Tasks (and in the command palette) for a fresh look any time:
+  DuoTask reads your tasks, numbers them in the order to do them with a short why, suggests anything
+  missing, and answers with your top three.
 - **Tasks:** Important (by priority, recency or status) and Resolved, with All / Suggested / Scheduled
   tabs and a sort-and-filter menu.
 - **Plan cards (AI):** per task, a goal, 2–7 named steps (done / current / next) and who it waits on,
@@ -46,7 +49,7 @@ has an **Undo**.
 - **Task panel:** Overview (summary, goal, steps, latest reply with Show more, Mark as done) or Chat
   (the conversation in place), switched with the small card above **Reply to task**. Replies go into
   that task's own chat. **Open chat** jumps to the chat in Hermes.
-- **Files** and **Sessions** in the left column.
+- **Sessions** in the left column (files live in Hermes's own Library).
 - **Other agents (optional, off by default):** if DuoTask finds Claude Code or Codex sessions on your
   computer, it asks once whether to show them in Tasks, tagged with the agent and project. They are
   read-only: the panel offers a **Copy resume command** button instead of a reply box. Turn each one on
@@ -64,6 +67,7 @@ The DuoTask chat (and any chat) can use these tools; the bundled `duotask` skill
 | `duotask_update` | rename, set waiting on / next step / note, snooze |
 | `duotask_followup` | propose a message into a task's chat |
 | `duotask_start` | start new work as its own task chat, or only suggest it |
+| `duotask_rank` | after a scan, set the order to do open tasks in, each with a short why |
 | `duotask_mark_done` | tick off or reopen, only when the user asks or confirms |
 
 ## Install

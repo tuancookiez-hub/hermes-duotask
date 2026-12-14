@@ -1,4 +1,4 @@
-"""DuoTask: do your task, together. A tasks home for Hermes Desktop.
+"""DuoTask: do your task, together. A task companion for Hermes Desktop.
 
 The page is desktop/plugin.js. This package adds the agent side: three tools (duotask_list,
 duotask_read, duotask_mark_done) and the duotask skill, so the DuoTask Everything chat (or any chat)

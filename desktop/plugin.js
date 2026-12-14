@@ -1,7 +1,7 @@
 /**
  * DuoTask — Desktop plugin
  *
- * DuoTask: do your task, together. A home for your Hermes work.
+ * DuoTask: do your task, together. A task companion for Hermes Desktop.
  *
  * - Everything: your conversation with DuoTask (a fresh DuoTask chat each day, opened by a morning
  *   brief), with small lines for the tasks it started and the follow-ups it sent. Other chats' replies
