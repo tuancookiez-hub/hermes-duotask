@@ -133,6 +133,10 @@ def summarize(conn, s, now: float) -> dict:
     }
 
 
+def _config(s) -> str:
+    return (s["model_config"] or "") if "model_config" in s.keys() else ""  # noqa: SIM118 - sqlite3.Row has no __contains__ for names
+
+
 def list_tasks(conn, days: float = 7, limit: int = 80, now: float | None = None) -> list[dict]:
     now = now or time.time()
     since = now - days * 86400
@@ -142,7 +146,7 @@ def list_tasks(conn, days: float = 7, limit: int = 80, now: float | None = None)
         "order by coalesce(last_activity_at, started_at) desc limit ?",
         (since, limit * 3),
     ).fetchall()
-    keep = [s for s in sessions if (s["source"] or "") not in SKIP_SOURCES]
+    keep = [s for s in sessions if (s["source"] or "") not in SKIP_SOURCES and BRIEF_JOB not in _config(s)]
     return sorted((summarize(conn, s, now) for s in keep[:limit]), key=lambda t: -t["updated_at"])
 
 
@@ -174,7 +178,7 @@ def feed(conn, everything: set[str], since: float, until: float, limit: int = 12
     """
     ids = sorted(everything)
     if not ids:
-        return []
+        return briefs(conn, since, until)[-limit:]
     marks = ",".join("?" * len(ids))
     rows = conn.execute(
         f"select id, session_id, role, content, display_kind, finish_reason, timestamp from messages "
@@ -194,8 +198,35 @@ def feed(conn, everything: set[str], since: float, until: float, limit: int = 12
         elif r["finish_reason"] == "stop" and text.strip().strip(".!").lower() != "ready":  # the setup turn's echo
             items.append({"kind": "duo", "id": f"m{r['id']}", "at": r["timestamp"], "text": clip(text, 6000),
                           "files": files(text), "session": r["session_id"]})
+    items += briefs(conn, since, until)
     items.sort(key=lambda i: i["at"])
     return items[-limit:]
+
+
+BRIEF_JOB = "DuoTask brief"
+
+
+def briefs(conn, since: float, until: float) -> list[dict]:
+    """Answers from runs of the DuoTask brief routine (filed to the Inbox with the job's name)."""
+    out = []
+    if "model_config" not in {r[1] for r in conn.execute("pragma table_info(sessions)")}:
+        return out  # an older state.db; it has no routine runs filed to the Inbox
+    runs = conn.execute(
+        "select id from sessions where model_config like '%cron_inbox%' and model_config like ? "
+        "and coalesce(last_activity_at, started_at) >= ? and started_at < ? order by started_at desc limit 14",
+        (f"%{BRIEF_JOB}%", since, until),
+    ).fetchall()
+    for run in runs:
+        row = conn.execute(
+            "select id, content, timestamp from messages where session_id = ? and role = 'assistant' "
+            "and finish_reason = 'stop' and coalesce(active, 1) = 1 order by id desc limit 1",
+            (run["id"],),
+        ).fetchone()
+        text = text_of(row["content"]) if row else ""
+        if text:
+            out.append({"kind": "duo", "id": f"m{row['id']}", "at": row["timestamp"], "text": clip(text, 6000),
+                        "files": files(text), "session": run["id"], "brief": True})
+    return out
 
 
 def made_files(conn, since: float, limit: int = 120) -> list[dict]:

@@ -94,7 +94,7 @@ test('registers a page, a rail button, palette commands, events and the brief ti
   }
   mod.default.register(ctx)
   assert.deepEqual(regs.map((r) => r.area).sort(), ['palette', 'palette', 'routes', 'sidebar.nav'])
-  assert.deepEqual(timers, [5000, 60000])
+  assert.deepEqual(timers, [1500, 5000, 60000])
   for (const name of ['approval.request', 'clarify.request', 'message.start', 'message.delta', 'message.complete', 'plugin.duotask.changed']) {
     assert.equal(typeof app.events[name], 'function', name)
   }

@@ -33,7 +33,9 @@ has an **Undo**.
 - **Everything:** your conversation with DuoTask (a fresh DuoTask chat each day, one continuous thread).
   Ask what is going on, what needs you, or for a summary, and hand it new work; it names tasks as links.
   Small lines mark the tasks it started and the follow-ups it sent. Other chats' replies stay in their tasks.
-- **Morning brief** at a time you pick (default 08:00): at most six short lines you can take in at a
+- **Morning brief** at a time you pick (default 08:00), run as a Hermes routine named **DuoTask brief**
+  (it shows under Routines, runs even when Desktop is closed, and each brief lands in your Inbox and in
+  Everything): at most six short lines you can take in at a
   glance: an overview, what needs you, and where to start. Optionally (**Check my email in the brief**, off
   by default) it also reads the last day of email through the email tools you have connected to Hermes,
   read-only, and adds up to three emails that need you.
@@ -87,8 +89,10 @@ doesn't appear), and click the checklist icon on the left rail.
 - **Writes** only its own state, `$HERMES_HOME/plugin-data/duotask/state.json` (done marks, plan cards,
   your edits, the day chats, follow-ups; entries older than 120 days are pruned), and its settings in
   Desktop plugin storage.
+- **Creates one Hermes routine,** **DuoTask brief**, while the morning brief is on, and keeps its time in
+  step with your setting (turning the brief off removes it). Each run is one agent turn on your model.
 - **Sends chat messages without a click in these cases:**
-  - the morning brief: one new DuoTask chat a day with two hidden setup messages, then its reply;
+  - a fresh DuoTask chat each day when you first talk to it or press Write a brief now;
   - new tasks the DuoTask chat starts because you asked it to;
   - safe follow-ups into other task chats, only if you turn on **Send safe follow-ups by itself**
     (off by default).
@@ -104,8 +108,9 @@ doesn't appear), and click the checklist icon on the left rail.
 
 ## Limits
 
-- The brief and follow-ups run from the page's timer, so Hermes Desktop has to be open. If it was closed
-  at brief time, the brief is written when you next open it.
+- Automatic follow-ups run from the page's timer, so Hermes Desktop has to be open for them. The brief
+  is a routine and does not need Desktop open (on a Hermes without routine support, the page's timer
+  writes it instead).
 - Working without a live signal is a guess from the transcript.
 - Reads the current profile's chats only.
 

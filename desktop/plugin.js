@@ -93,9 +93,15 @@ function load() {
   }
 }
 
+let resync = null
+
 function saveSettings(change) {
   const next = { ...$settings.get(), ...change }
   $settings.set(next)
+  if (['brief', 'briefAt', 'inbox'].some((key) => key in change)) {
+    clearTimeout(resync)
+    resync = setTimeout(syncRoutine, 1500) // the time box changes on every keystroke
+  }
   try {
     ctx.storage.set('settings', next)
   } catch {
@@ -409,10 +415,11 @@ How to write here: short and plain, like a text from a colleague. One to three s
 When I ask for real work (anything more than a quick answer), start it as its own task with duotask_start and tell me in one line.
 Only mark a task done when I ask or say yes. Reply to this message with just "Ready."`
 
-function briefPrompt() {
+function briefPrompt(routine) {
   const date = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })
   const inbox = $settings.get().inbox
-  return `Brief for ${date}.
+  return `${routine ? `You are DuoTask, the user's task partner in Hermes. This is their scheduled morning brief; it lands in their Inbox and in DuoTask's Everything page. Write to them directly.
+Brief for today.` : `Brief for ${date}.`}
 Call duotask_list (days 2, status all).${inbox ? `
 Then check my email from the last 24 hours with the email tools you have (look for Gmail tools with tool search if they are not loaded; check every connected account). Only read: never send, reply, archive, label or delete anything. Keep only mail from real people or services that needs me (a question, a deadline, a bill, a security or account warning); skip newsletters, promotions and notifications. If no email tool works, say so in one short line.` : ''}
 Write the brief so I get it in five seconds: at most 6 short lines and 80 words, no headings, no intro.
@@ -423,6 +430,45 @@ For each email that needs real action from me (not just reading), also call duot
 Last line: "Start with" and the single most useful next step.
 Leave out tasks that are fine or only ready for review unless there are none that need me; the Tasks page lists them.
 Tasks from other agents (from Claude Code or Codex) are read-only: include them like any task, with the agent's name, but never follow up on them. For a stopped or quiet Hermes task with a clear next step, call duotask_followup (needs_ok true if it acts outside Hermes) without writing about it. If a task's card is out of date with what you read, fix it with duotask_update silently.`
+}
+
+/* The scheduled brief is a real Hermes routine named JOB, kept in step with DuoTask's settings: it runs
+ * even when Desktop is closed, shows under Routines and files each brief into the Inbox. On a gateway
+ * without cron.manage the page's own timer stands in (routineOk stays false). */
+
+const JOB = 'DuoTask brief'
+let routineOk = false
+let syncing = null
+
+function cronAt(at) {
+  const [h, m] = String(at || '08:00').split(':').map((n) => parseInt(n, 10) || 0)
+  return `${m} ${h} * * *`
+}
+
+async function syncRoutine() {
+  if (syncing) return syncing
+  syncing = (async () => {
+    const settings = $settings.get()
+    const sig = settings.brief ? `${settings.briefAt}|${settings.inbox ? 1 : 0}|2` : 'off'
+    const listed = unwrap(await host.request('cron.manage', { action: 'list', include_disabled: true }))
+    const jobs = (listed?.jobs || []).filter((j) => j.name === JOB)
+    routineOk = true
+    if (ctx.storage.get('routine', '') === sig && jobs.length === (settings.brief ? 1 : 0)) return
+    for (const job of jobs) unwrap(await host.request('cron.manage', { action: 'remove', name: job.job_id }))
+    if (settings.brief) {
+      const made = unwrap(await host.request('cron.manage', { action: 'add', name: JOB, schedule: cronAt(settings.briefAt), prompt: briefPrompt(true), deliver: 'inbox' }))
+      if (made?.success === false || made?.error) throw new Error(made.error || 'Could not create the routine')
+    }
+    ctx.storage.set('routine', sig)
+  })()
+    .catch(() => {
+      routineOk = false
+      ctx.storage.set('routine', '')
+    })
+    .finally(() => {
+      syncing = null
+    })
+  return syncing
 }
 
 let opening = null
@@ -473,7 +519,7 @@ let briefTrying = false
 async function runBrief(force) {
   const settings = $settings.get()
   const last = ctx.storage.get('briefed', '')
-  if (!force && (!settings.brief || briefTrying || !briefDue(settings.briefAt, last))) return
+  if (!force && (routineOk || !settings.brief || briefTrying || !briefDue(settings.briefAt, last))) return
   briefTrying = true
   try {
     const data = await fetchTasks(settings.days)
@@ -1943,6 +1989,7 @@ export default {
       if (data) autoProposals(data.proposals)
       else rest('/tasks?days=1&limit=1').then((d) => autoProposals(d.proposals), () => null)
     }
+    ctx.setTimeout(syncRoutine, 1500)
     ctx.setTimeout(tick, 5000)
     ctx.setInterval(tick, 60000)
 

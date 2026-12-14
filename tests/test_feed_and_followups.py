@@ -17,7 +17,7 @@ from duocore import tasks, tools
 SCHEMA = """
 create table sessions (id text primary key, source text, title text, started_at real, ended_at real,
   end_reason text, last_activity_at real, last_activity_description text, message_count int, cwd text,
-  model text, profile_name text, hidden int default 0, archived int default 0);
+  model text, profile_name text, hidden int default 0, archived int default 0, model_config text);
 create table messages (id integer primary key autoincrement, session_id text, role text, content text,
   tool_name text, display_kind text, finish_reason text, timestamp real, active int default 1);
 """
@@ -141,3 +141,20 @@ def test_auto_started_tasks_are_checked_too(home):
     assert tools.store.read()["proposals"][-1]["needs_ok"] is True
     out = json.loads(tools.duotask_list({}))
     assert "never follow" in out["untrusted"]
+
+
+def test_brief_routine_runs_show_in_everything_not_in_tasks(home):
+    import sqlite3
+    conn = sqlite3.connect(home / "state.db")
+    at = time.time() - 60
+    conn.execute("insert into sessions (id, source, title, started_at, last_activity_at, message_count, model_config) values (?,?,?,?,?,?,?)",
+                 ("run1", "cron", "DuoTask brief", at, at, 2, json.dumps({"cron_inbox": {"job_name": "DuoTask brief"}})))
+    conn.execute("insert into messages (session_id, role, content, display_kind, finish_reason, timestamp) values (?,?,?,?,?,?)",
+                 ("run1", "assistant", "2 things need you.", None, "stop", at + 1))
+    conn.commit()
+    conn.close()
+    with tasks.connect() as c:
+        items = tasks.feed(c, {"duo"}, time.time() - 3600, time.time())
+        listed = tasks.list_tasks(c, days=1)
+    assert any(i.get("brief") and i["text"] == "2 things need you." for i in items)
+    assert all(t["id"] != "run1" for t in listed)
