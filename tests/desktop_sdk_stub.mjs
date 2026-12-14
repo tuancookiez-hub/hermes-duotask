@@ -32,6 +32,7 @@ export const useState = (value) => [value, () => {}]
 export const useRef = (value) => ({ current: value })
 export const useEffect = () => {}
 export const useMemo = (fn) => fn()
+export const memo = (component) => component
 export const useValue = (a) => a.get()
 export const ROUTES_AREA = 'routes'
 export const SIDEBAR_NAV_AREA = 'sidebar.nav'

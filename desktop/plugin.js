@@ -23,7 +23,7 @@
  */
 
 import { jsx, jsxs, Fragment } from 'react/jsx-runtime'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   host,
   useValue,
@@ -101,6 +101,18 @@ function saveSettings(change) {
   } catch {
     // Storage is a convenience.
   }
+}
+
+/** One key of a map atom. Re-renders only when that key changes, not when any chat streams. */
+function useKey(store, id) {
+  const [value, setValue] = useState(() => (id ? store.get()[id] : undefined))
+  useEffect(() => {
+    setValue(id ? store.get()[id] : undefined)
+    if (!id) return undefined
+    const watch = store.listen || store.subscribe
+    return watch.call(store, (next) => setValue(next?.[id]))
+  }, [store, id])
+  return value
 }
 
 const put = (store, id, value) => {
@@ -468,7 +480,8 @@ async function runBrief(force) {
     const id = await ensureToday(data.days)
     briefing.add(id)
     await send(id, briefPrompt().replace('Morning brief', force ? 'Brief' : 'Morning brief'), true)
-    ctx.storage.set('briefed', todayKey())
+    // A brief you ask for before the brief time doesn't replace the scheduled one.
+    if (!force || briefDue(settings.briefAt, '')) ctx.storage.set('briefed', todayKey())
   } catch {
     // Not marked as briefed, so the next minute's tick tries again.
   } finally {
@@ -1187,16 +1200,20 @@ function Proposal({ p, byId }) {
   })
 }
 
+const DuoBubble = memo(function DuoBubble({ text, files }) {
+  return jsxs('div', { className: 'dt-bubble dt-duo', children: [jsx(Collapse, { text: bodyOf(text), short: true }), jsx(Files, { paths: files })] })
+}, (a, b) => a.text === b.text && (a.files || []).join() === (b.files || []).join())
+
 const CHIPS = ["What's ongoing?", 'What needs me?', 'Summarise today', 'What got done this week?']
 
 function Feed({ byId, data, split }) {
   const days = useValue($feedDays)
-  const live = useValue($live)
-  const stream = useValue($stream)
   const feed = useQuery({ queryKey: [...KEY, 'feed', days], queryFn: () => fetchFeed(days), refetchInterval: 10000, retry: 1 })
   const items = feed.data?.items || []
   const today = data?.days?.[todayKey()]
-  const busy = Boolean(today && (live[today] === 'working' || live[today] === 'streaming' || live[today] === 'starting'))
+  const state = useKey($live, today)
+  const streamed = useKey($stream, today)
+  const busy = Boolean(today && (state === 'working' || state === 'streaming' || state === 'starting'))
   // What you had seen when you opened the page; the "New" line stays put while you read.
   const [seen] = useState(() => Number(ctx.storage.get('seen', 0)) || 0)
   useEffect(() => {
@@ -1231,7 +1248,7 @@ function Feed({ byId, data, split }) {
               if (b.kind === 'thread') return jsx(Thread, { block: b, byId }, b.id)
               if (b.kind === 'me') return jsx('div', { className: 'dt-me', children: b.text }, b.id)
               if (b.kind === 'duo' && /^ready\.?$/i.test(b.text.trim())) return null
-              if (b.kind === 'duo') return jsxs('div', { className: 'dt-bubble dt-duo', children: [jsx(Collapse, { text: bodyOf(b.text), short: true }), jsx(Files, { paths: b.files })] }, b.id)
+              if (b.kind === 'duo') return jsx(DuoBubble, { text: b.text, files: b.files }, b.id)
               if (b.kind === 'started') return jsx(TaskLine, { id: b.task, verb: 'Started', byId, title: b.title }, b.id)
               if (b.kind === 'followup') return jsx(TaskLine, { id: b.task, verb: b.auto ? 'Followed up on' : 'You followed up on', byId, title: b.title }, b.id)
               return null
@@ -1239,7 +1256,7 @@ function Feed({ byId, data, split }) {
             busy
               ? jsxs('div', {
                   className: 'dt-bubble',
-                  children: [stream[today] ? jsx(Markdown, { text: bodyOf(stream[today]) }) : null, jsxs('div', { className: 'dt-working', children: [jsx(Spin, {}), stream[today] ? '' : 'Looking through your chats…'] })]
+                  children: [streamed ? jsx(Markdown, { text: bodyOf(streamed) }) : null, jsxs('div', { className: 'dt-working', children: [jsx(Spin, {}), streamed ? '' : 'Looking through your chats…'] })]
                 })
               : null,
             ...asks.map((p) => jsx(Proposal, { p, byId }, p.pid)),
@@ -1274,7 +1291,7 @@ function Feed({ byId, data, split }) {
           split ? null : jsx(IconButton, { name: 'checklist', tip: 'Show tasks', onClick: () => $view.set('tasks') })
         ]
       }),
-      jsx(Scroller, { stick: true, reset: 'feed', follow: `${items.length}:${busy}:${(stream[today] || '').length}`, children: body }),
+      jsx(Scroller, { stick: true, reset: 'feed', follow: `${items.length}:${busy}:${(streamed || '').length}`, children: body }),
       jsx(Composer, {
         placeholder: 'Message DuoTask',
         onSend: talk,
@@ -1299,7 +1316,7 @@ const TICK = (done) =>
       })
 
 function Row({ row, selected }) {
-  const planning = useValue($planning)[row.task.id]
+  const planning = useKey($planning, row.task.id)
   const [pop, setPop] = useState(false)
   return jsxs('div', {
     role: 'button',
@@ -1549,7 +1566,7 @@ function PlanSteps({ row, steps, latest, working }) {
 }
 
 function Overview({ row }) {
-  const planning = useValue($planning)[row.task.id]
+  const planning = useKey($planning, row.task.id)
   const working = row.status === 'working'
   const steps = row.card.steps.length ? row.card.steps : (row.task.asks || []).slice(-5).map((a, i, list) => ({ name: firstSentence(a).slice(0, 80), done: i < list.length - 1 || row.status === 'review' }))
   return jsxs('div', {
@@ -1588,7 +1605,7 @@ function Overview({ row }) {
 }
 
 function ChatView({ row }) {
-  const stream = useValue($stream)[row.task.id]
+  const stream = useKey($stream, row.task.id)
   const working = row.status === 'working'
   const query = useQuery({ queryKey: [...KEY, 'task', row.task.id, row.task.revision], queryFn: () => fetchTask(row.task.id), refetchInterval: working ? 4000 : false, retry: 0 })
   const end = useRef(null)
@@ -1696,7 +1713,7 @@ function ModeToggle({ row, mode }) {
 
 function TaskPanel({ row, index, total, onStep, narrow }) {
   const mode = useValue($mode)
-  const streamed = useValue($stream)[row.task.id]
+  const streamed = useKey($stream, row.task.id)
   return jsxs('div', {
     className: 'dt-col',
     style: { borderLeft: narrow ? 0 : '1px solid var(--dtp-line)' },
