@@ -254,6 +254,7 @@ def _clean_plan(plan: dict) -> dict:
             steps.append({"name": text(step.get("name"), 120), "done": bool(step.get("done"))})
     waiting = plan.get("waiting") if isinstance(plan.get("waiting"), dict) else {}
     on = waiting.get("on") if waiting.get("on") in ("you", "other", "nothing") else "nothing"
+    ask = plan.get("ask") if isinstance(plan.get("ask"), dict) else {}
     return {
         "title": text(plan.get("title"), 90),
         "goal": text(plan.get("goal"), 300),
@@ -262,6 +263,8 @@ def _clean_plan(plan: dict) -> dict:
         "needs": bool(plan.get("needs")),
         "waiting": {"on": on, "what": text(waiting.get("what"), 160)},
         "steps": steps,
+        "ask": {"question": text(ask.get("question"), 160), "why": text(ask.get("why"), 320),
+                "yes": text(ask.get("yes"), 30), "no": text(ask.get("no"), 30)} if text(ask.get("question"), 160) else None,
     }
 
 

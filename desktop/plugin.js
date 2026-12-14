@@ -229,7 +229,11 @@ function fileKind(path) {
 }
 
 /** Strip MEDIA lines from text shown in a bubble; the files show as cards instead. */
-const bodyOf = (text) => String(text || '').replace(/^\s*MEDIA:.*$/gm, '').trim()
+const NEXT = /<!--\s*next:([\s\S]*?)-->/i
+const bodyOf = (text) => String(text || '').replace(/^\s*MEDIA:.*$/gm, '').replace(NEXT, '').trim()
+/** Replies DuoTask suggests you might send next, from its hidden last line. */
+const nextOf = (text) => (String(text || '').match(NEXT)?.[1] || '').split('|').map((t) => t.trim()).filter((t) => t && t.length < 60).slice(0, 3)
+const NEXT_RULE = 'End every reply with one hidden last line exactly like <!-- next: Show the error | Read the feedback --> listing 1 to 3 short things I would likely say next (under 6 words each, written as me). The page shows them as buttons.'
 
 /* ─── Status and titles ──────────────────────────────────────────────────── */
 
@@ -279,12 +283,13 @@ function rowOf(task, live) {
 
 const PLAN_PROMPT = `You turn one chat between a user and their AI agent into a task card for the user's shared to-do list.
 Reply with JSON only, no code fences:
-{"title": "...", "goal": "...", "summary": "...", "line": "...", "needs": false, "waiting": {"on": "nothing", "what": ""}, "steps": [{"name": "...", "done": true}]}
+{"title": "...", "goal": "...", "summary": "...", "line": "...", "needs": false, "ask": null, "waiting": {"on": "nothing", "what": ""}, "steps": [{"name": "...", "done": true}]}
 title: the task in plain words, 3 to 9 words, starting with a verb. No quotes, no full stop.
 goal: one sentence on what the user wants out of this, starting "You want".
 summary: one or two sentences on where it stands now.
 line: one sentence of at most 22 words for the user: what is ready for them, or what the agent needs from them. Speak to the user.
 needs: true only when the agent's latest reply asks the user a question or waits on a decision or action from them.
+ask: when needs is true, the decision as a card: {"question": the question in at most 14 words, "why": one or two sentences of context from the chat, "yes": a 1 to 3 word button that answers yes in the chat's terms (e.g. "Plan it"), "no": a 1 to 3 word button for not now (e.g. "Not yet")}. Leave it out when needs is false.
 waiting: who the task now waits on. "you" (the user), "other" (a named person, company or service: put the name in "what", e.g. "Apple Developer Support"), or "nothing".
 steps: the work as 2 to 7 short steps in order, each a plain verb phrase of at most 9 words, one per real stage of the chat (merge small back-and-forth). Mark done the ones finished. Add at most two not-done next steps if the chat makes them clear.
 Write in the language of the chat. Never invent facts that are not in the chat.`
@@ -296,10 +301,12 @@ function wantPlans(rows) {
   if (!$settings.get().ai) return
   const tried = $tried.get()
   rows
-    .filter((r) => r.status !== 'working' && r.status !== 'done' && r.task.last_reply && !r.task.plan_fresh)
-    .filter((r) => tried[r.task.id] !== r.task.revision && !queue.some((q) => q.id === r.task.id))
+    // A card written before cards had a question gets one rewrite for a task that waits on you.
+    .map((r) => ({ r, key: r.task.plan_fresh ? `${r.task.revision}:ask` : r.task.revision }))
+    .filter(({ r }) => r.status !== 'working' && r.status !== 'done' && r.task.last_reply && (!r.task.plan_fresh || (r.status === 'needs_input' && !r.task.plan?.ask)))
+    .filter(({ r, key }) => tried[r.task.id] !== key && !queue.some((q) => q.id === r.task.id))
     .slice(0, PLAN_LIMIT)
-    .forEach((r) => queue.push(r.task))
+    .forEach(({ r, key }) => queue.push({ ...r.task, tryKey: key }))
   pump()
 }
 
@@ -307,7 +314,7 @@ function pump() {
   while (running < PLAN_PARALLEL && queue.length) {
     const task = queue.shift()
     running += 1
-    put($tried, task.id, task.revision)
+    put($tried, task.id, task.tryKey || task.revision)
     put($planning, task.id, true)
     plan(task)
       .then((card) => (card ? rest('/plan', { method: 'POST', body: { id: task.id, rev: task.revision, plan: card } }) : null))
@@ -411,7 +418,9 @@ const SETUP = `You are DuoTask, my task partner inside Hermes. In this chat I ch
 Use the duotask tools and follow the duotask skill.
 How to write here: short and plain, like a text from a colleague. One to three sentences per answer unless I ask for detail. No headings, no tables; a short list only when there are three or more items, one line each. Never paste or retell a task's reply: name the task as a link [task title](#duotask:TASK_ID) and say in a few words what it needs or what changed. I can open the task for the rest.
 When I ask for real work (anything more than a quick answer), start it as its own task with duotask_start and tell me in one line.
-Only mark a task done when I ask or say yes. Reply to this message with just "Ready."`
+Only mark a task done when I ask or say yes.
+${NEXT_RULE}
+Reply to this message with just "Ready."`
 
 function briefPrompt(routine) {
   const date = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })
@@ -427,6 +436,7 @@ Then at most 3 emails that need me, one line each: "Email from <sender>: what th
 For each email that needs real action from me (not just reading), also call duotask_start with suggest true, a short title like "Reply to <sender> about <topic>" and a prompt that says what to do and quotes the sender, subject and date, so it waits in my Suggested tab as a task I can start or dismiss. Skip any email you already suggested (check duotask_list and the Suggested tab first).` : ''}
 Last line: "Start with" and the single most useful next step.
 Leave out tasks that are fine or only ready for review unless there are none that need me; the Tasks page lists them.
+${NEXT_RULE}
 Tasks from other agents (from Claude Code or Codex) are read-only: include them like any task, with the agent's name, but never follow up on them. For a stopped or quiet Hermes task with a clear next step, call duotask_followup (needs_ok true if it acts outside Hermes) without writing about it. If a task's card is out of date with what you read, fix it with duotask_update silently.`
 }
 
@@ -476,7 +486,8 @@ Call duotask_list (days 7, status all). Read (duotask_read) any task that needs 
 Also check my email from the last 2 days with the email tools you have (read-only: never send, reply, archive, label or delete). For mail that needs action, call duotask_start with suggest true so it waits in my Suggested tab.` : ''}
 Then call duotask_rank with my open tasks in the order I should do them (at most 10): what someone is waiting on, what unblocks other work, deadlines, then quick wins. Give each a why of a few words.
 If something I should do has no task yet (a reply I owe, an obvious next step), suggest it with duotask_start (suggest true). Fix out-of-date cards with duotask_update. Tasks from other agents (Claude Code, Codex) are read-only: rank them but never follow up on them.
-Then reply in at most 6 short lines, no headings: the top 3 in order as "[task title](#duotask:ID): why", then one line on anything new you suggested.`
+Then reply in at most 6 short lines, no headings: the top 3 in order as "[task title](#duotask:ID): why", then one line on anything new you suggested.
+${NEXT_RULE}`
 }
 
 const $scanning = atom(false)
@@ -858,6 +869,13 @@ const CSS = `
 .dt-scan:disabled{color:var(--dtp-text3);cursor:default}
 .dt-scan .codicon{color:var(--dtp-ink)}
 .dt-rank{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;margin-right:6px;border-radius:5px;background:color-mix(in oklab,var(--dtp-accent) 22%,transparent);color:var(--dtp-text);font-size:11px;font-weight:600;vertical-align:1px}
+.dt-decide{max-width:520px;border:1px solid var(--dtp-line);border-radius:14px;padding:14px 16px;background:var(--dtp-card);display:grid;gap:8px;margin:6px 0}
+.dt-decide-head{display:flex;align-items:flex-start;gap:10px}
+.dt-decide-head b{flex:1;font-weight:600;line-height:1.4}
+.dt-decide p{margin:0;color:var(--dtp-text3);line-height:1.45}
+.dt-decide-btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:4px}
+.dt-decide-btns .dt-btn{justify-content:center}
+.dt-chips .dt-scan{margin-right:2px}
 .dt-filegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;padding:4px 16px 16px}
 .dt-filegrid .dt-file{max-width:none}
 `
@@ -1304,6 +1322,9 @@ function Feed({ byId, data, split }) {
     if (items.length) ctx.storage.set('seen', Math.max(seen, ...items.map((i) => i.at)))
   }, [items.length])
   const blocks = useMemo(() => groupFeed(items, seen), [items, seen])
+  // Like a chat app: what you might say next, from DuoTask's last answer; the starters on an empty thread.
+  const lastDuo = [...items].reverse().find((i) => i.kind === 'duo' || i.kind === 'me')
+  const suggestions = !items.length ? CHIPS : lastDuo?.kind === 'duo' ? nextOf(lastDuo.text) : []
   const asks = (data?.proposals || []).filter((p) => p.needs_ok)
   const end = useRef(null)
 
@@ -1343,7 +1364,7 @@ function Feed({ byId, data, split }) {
                 })
               : null,
             ...asks.map((p) => jsx(Proposal, { p, byId }, p.pid)),
-            !today && !busy ? jsx('div', { style: { alignSelf: 'center' }, children: jsx(ScanButton, { label: 'Scan my tasks now' }) }) : null,
+
             jsx('div', { ref: end })
           ]
         })
@@ -1355,7 +1376,6 @@ function Feed({ byId, data, split }) {
         className: 'dt-bar',
         children: [
           jsx('div', { className: 'dt-bar-title', children: 'Everything' }),
-          jsx(ScanButton, {}),
           busy ? jsx('span', { className: 'dt-icon', children: jsx(Spin, {}) }) : null,
           split ? null : jsx(IconButton, { name: 'checklist', tip: 'Show tasks', onClick: () => $view.set('tasks') })
         ]
@@ -1364,9 +1384,13 @@ function Feed({ byId, data, split }) {
       jsx(Composer, {
         placeholder: 'Message DuoTask',
         onSend: talk,
-        children: busy || items.length
-          ? null
-          : jsx('div', { className: 'dt-chips', children: CHIPS.map((c) => jsx('button', { type: 'button', className: 'dt-chip', onClick: () => talk(c), children: c }, c)) })
+        children: jsxs('div', {
+          className: 'dt-chips',
+          children: [
+            jsx(ScanButton, {}, 'scan'),
+            ...(busy ? [] : suggestions).map((c) => jsx('button', { type: 'button', className: 'dt-chip', onClick: () => talk(c), children: c }, c))
+          ]
+        })
       })
     ]
   })
@@ -1666,6 +1690,7 @@ function Overview({ row }) {
       row.card.goal ? jsxs('p', { className: 'dt-goal', children: [jsx('b', { children: 'Goal' }), row.card.goal] }) : null,
       row.card.note ? jsxs('p', { className: 'dt-goal', children: [jsx('b', { children: 'Note' }), row.card.note] }) : null,
       jsx(PlanSteps, { row, steps, latest: working ? '' : row.task.last_reply, working }),
+      jsx(Decision, { row }),
       working ? jsxs('div', { className: 'dt-working', children: [jsx(Spin, {}), row.line] }) : null,
       jsx('div', {
         className: 'dt-actions',
@@ -1676,6 +1701,46 @@ function Overview({ row }) {
               ? null
               : jsxs('button', { type: 'button', className: 'dt-btn', onClick: () => toggleDone(row.task), children: [icon('check'), 'Mark as done'] })
       })
+    ]
+  })
+}
+
+/** The question a task is waiting on, as a card with two answers. "Not yet" and × hide it until the chat moves. */
+function Decision({ row }) {
+  const ask = row.task.plan_fresh ? row.task.plan?.ask : null
+  const key = `asked:${row.task.id}`
+  const [hidden, setHidden] = useState(() => ctx.storage.get(key, '') === row.task.revision)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => setHidden(ctx.storage.get(key, '') === row.task.revision), [row.task.id, row.task.revision])
+  if (row.status !== 'needs_input' || hidden || AGENTS[row.task.source]) return null
+  const question = ask?.question || row.card.line
+  if (!question) return null
+  const hide = () => {
+    ctx.storage.set(key, row.task.revision)
+    setHidden(true)
+  }
+  return jsxs('div', {
+    className: 'dt-decide',
+    children: [
+      jsxs('div', { className: 'dt-decide-head', children: [jsx('b', { children: question }, 'q'), jsx(IconButton, { name: 'close', tip: 'Hide', onClick: hide }, 'x')] }, 'h'),
+      ask?.why ? jsx('p', { children: ask.why }, 'w') : null,
+      jsxs('div', {
+        className: 'dt-decide-btns',
+        children: [
+          jsx('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: hide, children: ask?.no || 'Not yet' }, 'n'),
+          jsx('button', {
+            type: 'button',
+            className: 'dt-btn',
+            disabled: busy,
+            onClick: async () => {
+              setBusy(true)
+              await reply(row.task, ask?.yes ? `${ask.yes}.` : 'Yes, go ahead.')
+              setBusy(false)
+            },
+            children: busy ? jsx(Spin, {}) : ask?.yes || 'Yes, go ahead'
+          }, 'y')
+        ]
+      }, 'b')
     ]
   })
 }
@@ -1697,6 +1762,7 @@ function ChatView({ row }) {
           : jsxs('div', { className: 'dt-bubble', children: [jsx(Collapse, { text: bodyOf(s.text), open: i === steps.length - 1 }), jsx(Files, { paths: s.text.match(/MEDIA:\S.*$/gm)?.map((m) => m.slice(6).trim()) })] }, i)
       ),
       working ? jsxs('div', { className: 'dt-bubble', children: [stream ? jsx(Markdown, { text: bodyOf(stream) }) : null, jsxs('div', { className: 'dt-working', children: [jsx(Spin, {}), stream ? '' : row.line] })] }) : null,
+      steps.length ? jsx(Decision, { row }) : null,
       jsx('div', { ref: end })
     ]
   })

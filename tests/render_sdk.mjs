@@ -13,7 +13,7 @@ const task = (id, status, extra = {}) => ({
   id, title: 'Chat ' + id, status, state: status, revision: '2:1', message_count: 2, updated_at: now - 3600, activity: '',
   first_ask: 'Do the thing', last_ask: 'Do the thing', last_reply: 'Done it.\n\nShould I ship?\nMEDIA:C:/out/a.zip', asks: ['Do the thing'],
   files: ['C:/out/a.zip'], cwd: 'E:/proj', plan_fresh: true, waiting_on: status === 'waiting' ? 'Apple' : '',
-  plan: { title: 'Ship it', goal: 'You want it shipped', summary: 'Built.', line: 'Ready.', steps: [{ name: 'Build', done: true }, { name: 'Ship', done: false }] },
+  plan: { title: 'Ship it', goal: 'You want it shipped', needs: true, ask: { question: 'Should I plan a first version of the idle RPG?', why: 'It ranks first; the list is in the App ideas doc.', yes: 'Plan it', no: 'Not yet' }, summary: 'Built.', line: 'Ready.', steps: [{ name: 'Build', done: true }, { name: 'Ship', done: false }] },
   ...extra
 })
 const DATA = {
