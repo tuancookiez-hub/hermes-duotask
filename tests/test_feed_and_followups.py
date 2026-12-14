@@ -58,11 +58,6 @@ def test_everything_is_only_the_conversation_with_duotask(home):
     assert not any(k == "me" and t == "setup" for k, t in kinds)  # hidden setup prompt stays out
 
 
-def test_made_files(home):
-    with tasks.connect() as conn:
-        assert [f["path"] for f in tasks.made_files(conn, time.time() - 3600)] == ["C:/out/site.zip"]
-
-
 def test_day_chats_are_not_tasks(home):
     tools.store.set_day("2026-12-13", "duo")
     assert [t["title"] for t in json.loads(tools.duotask_list({}))["tasks"]] == ["Ship the site"]

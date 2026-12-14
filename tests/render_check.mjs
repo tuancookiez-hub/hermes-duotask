@@ -28,7 +28,7 @@ mod.default.register({
 const page = regs.find((r) => r.area === 'routes').render
 const atoms = mod.internals.atoms
 let failures = 0
-for (const [view, selected, mode, tab = 'all'] of [['tasks', null, 'overview', 'suggested'], ['tasks', null, 'overview', 'scheduled'], ['everything', null, 'overview'], ['tasks', null, 'overview'], ['files', null, 'overview'], ['everything', 'a', 'overview'], ['tasks', 'b', 'chat'], ['tasks', 'a', 'overview'], ['tasks', 'm', 'overview'], ['tasks', 'cc:x1', 'overview']]) {
+for (const [view, selected, mode, tab = 'all'] of [['tasks', null, 'overview', 'suggested'], ['tasks', null, 'overview', 'scheduled'], ['everything', null, 'overview'], ['tasks', null, 'overview'], ['everything', 'a', 'overview'], ['tasks', 'b', 'chat'], ['tasks', 'a', 'overview'], ['tasks', 'm', 'overview'], ['tasks', 'cc:x1', 'overview']]) {
   atoms.$view.set(view)
   atoms.$selected.set(selected)
   atoms.$mode.set(mode)

@@ -9,7 +9,6 @@
  * - Tasks: each recent chat as a task with a status (Working, Needs input, Ready for review, Waiting on
  *   someone, Stopped, Snoozed, Done) and a plan card (goal, steps, what it waits on). A side panel shows
  *   the task as an Overview or as its Chat, with Reply to task and Mark as done.
- * - Files: everything the agents handed over.
  * - Sessions: the chats running now.
  *
  * Reads the package's backend (/api/plugins/duotask, read-only over state.db) and session.active_list.
@@ -72,7 +71,7 @@ let ctx = null
 /* ─── State ──────────────────────────────────────────────────────────────── */
 
 const $settings = atom({ ai: true, days: 7, notify: true, brief: true, briefAt: '08:00', follow: false, inbox: false, sort: 'priority', hidden: [] })
-const $view = atom('everything') // 'everything' | 'tasks' | 'files'
+const $view = atom('everything') // 'everything' | 'tasks'
 const $selected = atom(null) // stored task id shown in the side panel
 const $mode = atom('overview') // 'overview' | 'chat'
 const $tab = atom('all')
@@ -164,7 +163,6 @@ async function fetchTasks(days) {
 
 const fetchTask = async (id) => (await rest(`/task?id=${encodeURIComponent(id)}`)).task
 const fetchFeed = (days) => rest(`/feed?days=${days}&limit=220`)
-const fetchFiles = () => rest('/files?days=30')
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: KEY })
 
@@ -469,6 +467,31 @@ async function syncRoutine() {
       syncing = null
     })
   return syncing
+}
+
+function scanPrompt() {
+  const inbox = $settings.get().inbox
+  return `Fresh scan. Look through everything I have going on and tell me what to do next.
+Call duotask_list (days 7, status all). Read (duotask_read) any task that needs me, looks stuck, or whose card seems out of date.${inbox ? `
+Also check my email from the last 2 days with the email tools you have (read-only: never send, reply, archive, label or delete). For mail that needs action, call duotask_start with suggest true so it waits in my Suggested tab.` : ''}
+Then call duotask_rank with my open tasks in the order I should do them (at most 10): what someone is waiting on, what unblocks other work, deadlines, then quick wins. Give each a why of a few words.
+If something I should do has no task yet (a reply I owe, an obvious next step), suggest it with duotask_start (suggest true). Fix out-of-date cards with duotask_update. Tasks from other agents (Claude Code, Codex) are read-only: rank them but never follow up on them.
+Then reply in at most 6 short lines, no headings: the top 3 in order as "[task title](#duotask:ID): why", then one line on anything new you suggested.`
+}
+
+const $scanning = atom(false)
+
+async function runScan() {
+  if ($scanning.get()) return
+  $scanning.set(true)
+  try {
+    const id = await ensureToday((await fetchTasks($settings.get().days)).days)
+    briefing.add(id)
+    await send(id, scanPrompt(), true)
+  } catch (err) {
+    host.notify?.({ kind: 'error', title: 'The scan did not start', message: String(err?.message || err) })
+    $scanning.set(false)
+  }
 }
 
 let opening = null
@@ -830,6 +853,11 @@ const CSS = `
 .dt-readonly{max-width:760px;margin:0 auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;border-radius:12px;border:1px dashed var(--dtp-line);color:var(--dtp-text3);position:relative;z-index:1;background:var(--ui-bg-editor,var(--dtp-field))}
 .dt-srcask{margin:0 12px 10px;align-items:flex-start}
 .dt-asktext.dt-wrap{white-space:normal;line-height:1.45}
+.dt-scan{display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;border:1px solid var(--dtp-line);background:none;color:var(--dtp-text);font:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;transition:border-color .15s,background .15s}
+.dt-scan:hover:not(:disabled){border-color:var(--dtp-text3);background:var(--dtp-hover)}
+.dt-scan:disabled{color:var(--dtp-text3);cursor:default}
+.dt-scan .codicon{color:var(--dtp-ink)}
+.dt-rank{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;margin-right:6px;border-radius:5px;background:color-mix(in oklab,var(--dtp-accent) 22%,transparent);color:var(--dtp-text);font-size:11px;font-weight:600;vertical-align:1px}
 .dt-filegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;padding:4px 16px 16px}
 .dt-filegrid .dt-file{max-width:none}
 `
@@ -1012,6 +1040,18 @@ function Composer({ placeholder, onSend, children }) {
 
 const AGENTS = { 'claude-code': 'Claude Code', codex: 'Codex' }
 
+function ScanButton({ label }) {
+  const scanning = useValue($scanning)
+  return jsxs('button', {
+    type: 'button',
+    className: 'dt-scan',
+    disabled: scanning,
+    title: 'Look through all your tasks now, re-order them by what to do next, and suggest anything missing',
+    onClick: runScan,
+    children: [scanning ? jsx(Spin, {}, 's') : icon('sparkle'), scanning ? 'Scanning…' : label || 'Scan now']
+  })
+}
+
 function useSources() {
   return useQuery({ queryKey: [...KEY, 'sources'], queryFn: () => rest('/sources'), refetchInterval: 120000, retry: 0 })
 }
@@ -1107,7 +1147,6 @@ function Settings() {
           }, 'd')
         ]
       }),
-      jsx('button', { type: 'button', className: 'dt-link', onClick: () => runBrief(true), children: 'Write a brief now' })
     ]
   })
 }
@@ -1129,7 +1168,6 @@ function Nav({ rows, counts }) {
       jsxs('div', { className: 'dt-brand', children: [jsx('span', { className: 'dt-mark', children: icon('sparkle') }, 'm'), jsxs('span', { className: 'dt-brandname', children: ['DuoTask', jsx('small', { children: 'Do your task, together' }, 's')] }, 'n')] }),
       item('everything', 'layers', 'Everything'),
       item('tasks', 'checklist', 'Tasks', counts.needs ? `${counts.needs} need you` : ''),
-      item('files', 'files', 'Files'),
       jsx('div', { className: 'dt-navh', children: 'Sessions' }),
       sessions.length
         ? sessions.map((r) =>
@@ -1268,7 +1306,6 @@ function Feed({ byId, data, split }) {
   const blocks = useMemo(() => groupFeed(items, seen), [items, seen])
   const asks = (data?.proposals || []).filter((p) => p.needs_ok)
   const end = useRef(null)
-  const [starting, setStarting] = useState(false)
 
   const body = feed.isLoading
     ? jsx('div', { className: 'dt-empty', children: jsx(Spin, {}) })
@@ -1302,26 +1339,11 @@ function Feed({ byId, data, split }) {
             busy
               ? jsxs('div', {
                   className: 'dt-bubble',
-                  children: [streamed ? jsx(Markdown, { text: bodyOf(streamed) }) : null, jsxs('div', { className: 'dt-working', children: [jsx(Spin, {}), streamed ? '' : 'Looking through your chats…'] })]
+                  children: [streamed ? jsx(Markdown, { text: bodyOf(streamed) }) : null, jsxs('div', { className: 'dt-working', children: [jsx(Spin, {}), streamed ? '' : 'Looking through your tasks…'] })]
                 })
               : null,
             ...asks.map((p) => jsx(Proposal, { p, byId }, p.pid)),
-            !today && !busy
-              ? jsx('div', {
-                  style: { alignSelf: 'center' },
-                  children: jsxs('button', {
-                    type: 'button',
-                    className: 'dt-btn',
-                    disabled: starting,
-                    onClick: async () => {
-                      setStarting(true)
-                      await runBrief(true)
-                      setStarting(false)
-                    },
-                    children: [starting ? jsx(Spin, {}) : icon('sparkle'), "Start today's brief"]
-                  })
-                })
-              : null,
+            !today && !busy ? jsx('div', { style: { alignSelf: 'center' }, children: jsx(ScanButton, { label: 'Scan my tasks now' }) }) : null,
             jsx('div', { ref: end })
           ]
         })
@@ -1333,6 +1355,7 @@ function Feed({ byId, data, split }) {
         className: 'dt-bar',
         children: [
           jsx('div', { className: 'dt-bar-title', children: 'Everything' }),
+          jsx(ScanButton, {}),
           busy ? jsx('span', { className: 'dt-icon', children: jsx(Spin, {}) }) : null,
           split ? null : jsx(IconButton, { name: 'checklist', tip: 'Show tasks', onClick: () => $view.set('tasks') })
         ]
@@ -1394,7 +1417,7 @@ function Row({ row, selected }) {
             },
             children: [jsx(Ring, { status: row.status, progress: row.progress }, 'r'), jsx('span', { className: 'dt-tickmark', children: TICK(row.status === 'done') }, 'c')]
           }),
-      jsx('div', { className: 'dt-title', children: row.title }),
+      jsxs('div', { className: 'dt-title', children: [row.task.rank ? jsx('span', { className: 'dt-rank', title: row.task.rank_why || 'From your last scan', children: row.task.rank }, 'n') : null, row.title] }),
       jsx('div', { className: 'dt-age', children: planning ? jsx(Spin, {}) : ago(row.task.updated_at) }),
       jsxs('div', {
         className: 'dt-sub',
@@ -1404,7 +1427,9 @@ function Row({ row, selected }) {
           row.line && row.status !== 'waiting' ? ` · ${row.line}` : ''
         ]
       }),
-      row.card.next && row.status !== 'done' ? jsx('div', { className: 'dt-next', children: `Next: ${row.card.next}` }) : null,
+      row.task.rank_why && row.status !== 'done'
+        ? jsx('div', { className: 'dt-next', children: `Do next: ${row.task.rank_why}` })
+        : row.card.next && row.status !== 'done' ? jsx('div', { className: 'dt-next', children: `Next: ${row.card.next}` }) : null,
       jsx(Files, { paths: row.task.files })
     ]
   })
@@ -1463,8 +1488,12 @@ function groupsOf(all, sort, hidden, words) {
   const done = all.filter((r) => r.status === 'done' && !hidden.includes('done') && match(r)).sort(recent)
   if (sort === 'status')
     return [...PRIORITY.map((st) => [st, SECTION_LABEL[st], open.filter((r) => r.status === st).sort(recent)]), ['done', 'Resolved', done]]
+  // After a scan, its order leads; everything it didn't rank follows by status.
+  const ranked = (r) => (r.task.rank ? r.task.rank : 999)
   const important =
-    sort === 'recent' ? [...open].sort(recent) : [...open].sort((a, b) => PRIORITY.indexOf(a.status) - PRIORITY.indexOf(b.status) || recent(a, b))
+    sort === 'recent'
+      ? [...open].sort(recent)
+      : [...open].sort((a, b) => ranked(a) - ranked(b) || PRIORITY.indexOf(a.status) - PRIORITY.indexOf(b.status) || recent(a, b))
   return [['important', 'Important', important], ['done', 'Resolved', done]]
 }
 
@@ -1563,6 +1592,7 @@ function TaskList({ all, groups, data, byId, loading, error, backend }) {
         className: 'dt-head',
         children: [
           jsx('div', { className: 'dt-h1', children: 'Tasks' }),
+          jsx(ScanButton, {}),
           jsx(FilterMenu, {}),
           jsx(IconButton, { name: 'search', tip: 'Search tasks', on: searching, onClick: () => { setSearching(!searching); if (searching) $query.set('') } })
         ]
@@ -1799,55 +1829,6 @@ function TaskPanel({ row, index, total, onStep, narrow }) {
   })
 }
 
-/* ─── Files ──────────────────────────────────────────────────────────────── */
-
-function FilesView({ byId }) {
-  const files = useQuery({ queryKey: [...KEY, 'files'], queryFn: fetchFiles, refetchInterval: 60000 })
-  const list = files.data?.files || []
-  return jsxs('div', {
-    className: 'dt-col',
-    children: [
-      jsxs('div', { className: 'dt-head', children: [jsx('div', { className: 'dt-h1', children: 'Files' }), jsx(IconButton, { name: 'refresh', tip: 'Refresh', onClick: refresh })] }),
-      jsx('div', {
-        className: 'dt-scroll',
-        children: files.isLoading
-          ? jsx('div', { className: 'dt-empty', children: jsx(Spin, {}) })
-          : !list.length
-            ? jsxs('div', { className: 'dt-empty', children: [jsx('b', { children: 'No files yet' }), 'Documents, images and builds your chats hand over show up here.'] })
-            : jsx('div', {
-                className: 'dt-filegrid',
-                children: list.map((f) =>
-                  jsxs(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dt-file',
-                      title: f.path,
-                      onClick: () => ctx.os?.revealPath?.(f.path),
-                      children: [
-                        jsx('b', { children: fileName(f.path) }),
-                        jsx('span', { children: `${fileKind(f.path)} · ${agoLong(f.at)}` }),
-                        jsx('span', {
-                          children: jsx('span', {
-                            className: 'dt-link',
-                            onClick: (e) => {
-                              e.stopPropagation()
-                              openTask(f.task)
-                            },
-                            children: byId[f.task]?.title || f.title || 'From a chat'
-                          })
-                        })
-                      ]
-                    },
-                    f.path
-                  )
-                )
-              })
-      })
-    ]
-  })
-}
-
 /* ─── Page ───────────────────────────────────────────────────────────────── */
 
 function Page() {
@@ -1920,9 +1901,7 @@ function Page() {
   const main =
     view === 'tasks'
       ? jsx(TaskList, { all, groups, data: tasks.data, byId, loading: tasks.isLoading, error: tasks.error, backend })
-      : view === 'files'
-        ? jsx(FilesView, { byId })
-        : jsx(Feed, { byId, data: tasks.data, split: Boolean(current) })
+      : jsx(Feed, { byId, data: tasks.data, split: Boolean(current) })
   const panel = current ? jsx(TaskPanel, { row: current, index, total: ordered.length, onStep: step, narrow }) : null
 
   if (narrow) return jsx('div', { ref: box, className: 'dt-page dt-narrow h-full', children: panel || main })
@@ -1976,6 +1955,7 @@ export default {
         put($stream, id, undefined)
         if (briefing.has(id)) {
           briefing.delete(id)
+          $scanning.set(false)
           ctx.os?.notify?.({ title: 'Your brief is ready · DuoTask', body: 'What needs you, what is ready and what to do next.', activate: ROUTE })
         }
       }
@@ -1997,7 +1977,7 @@ export default {
       { id: 'page', area: ROUTES_AREA, data: { path: ROUTE }, render: () => jsx(Page, {}) },
       { id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: ROUTE, label: 'DuoTask', codicon: 'checklist' } },
       { id: 'open', area: PALETTE_AREA, data: { id: 'duotask.open', label: 'DuoTask: Open', keywords: ['tasks', 'todo', 'brief', 'duo'], run: () => host.navigate(ROUTE) } },
-      { id: 'brief', area: PALETTE_AREA, data: { id: 'duotask.brief', label: 'DuoTask: Write a brief now', keywords: ['brief', 'summary'], run: () => { host.navigate(ROUTE); runBrief(true) } } }
+      { id: 'brief', area: PALETTE_AREA, data: { id: 'duotask.brief', label: 'DuoTask: Scan now', keywords: ['brief', 'scan', 'summary', 'what next'], run: () => { host.navigate(ROUTE); runScan() } } }
     ])
   }
 }

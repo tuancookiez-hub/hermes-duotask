@@ -94,6 +94,7 @@ def duotask_list(args: dict, **_: Any) -> str:
                     (st["name"] for st in (r["plan"] or {}).get("steps", []) if not st["done"]), None),
                 "note": (r["edit"] or {}).get("note") or None,
                 "updated": _ago(r["updated_at"]),
+                "scan_rank": r.get("rank"),
                 "doing_now": r["activity"] or None,
                 "asked": _first(r["last_ask"] or r["first_ask"]),
                 "latest_reply": _first(r["last_reply"], 400),
@@ -228,7 +229,18 @@ def duotask_start(args: dict, **_: Any) -> str:
     return json.dumps({"ok": True, "said": said, "pid": proposal["pid"]})
 
 
-HANDLERS = {"duotask_start": duotask_start, "duotask_list": duotask_list, "duotask_read": duotask_read, "duotask_mark_done": duotask_mark_done,
+def duotask_rank(args: dict, **_: Any) -> str:
+    args = args or {}
+    items = [i for i in (args.get("order") or []) if isinstance(i, dict) and str(i.get("id") or "").strip()]
+    if not items:
+        return json.dumps({"ok": False, "error": "Give the open tasks in order, each as {id, why}."})
+    state = store.rank([str(i["id"]) for i in items], {str(i["id"]): str(i.get("why") or "") for i in items})
+    _notify("rank")
+    return json.dumps({"ok": True, "ranked": len(state["rank"]["ids"]),
+                       "said": "The Tasks page now lists these first, in this order, for the next day and a half."})
+
+
+HANDLERS = {"duotask_rank": duotask_rank, "duotask_start": duotask_start, "duotask_list": duotask_list, "duotask_read": duotask_read, "duotask_mark_done": duotask_mark_done,
             "duotask_update": duotask_update, "duotask_followup": duotask_followup}
 
 SCHEMAS = {
@@ -262,6 +274,32 @@ SCHEMAS = {
                 "steps": {"type": "integer", "description": "How many recent steps to return. Default 12, max 40.", "minimum": 1, "maximum": 40},
             },
             "required": ["id"],
+        },
+    },
+    "duotask_rank": {
+        "name": "duotask_rank",
+        "description": (
+            "Set the order the user should do their open tasks in, after a scan: most useful first (what unblocks "
+            "others, what someone waits on, deadlines, quick wins), at most 10, each with a why of a few words. "
+            "The Tasks page lists them in this order with the number. Replaces the previous order."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "order": {
+                    "type": "array",
+                    "maxItems": 20,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string", "description": "Task id from duotask_list."},
+                            "why": {"type": "string", "description": "A few words, e.g. 'Apple is waiting on you'."},
+                        },
+                        "required": ["id"],
+                    },
+                },
+            },
+            "required": ["order"],
         },
     },
     "duotask_update": {

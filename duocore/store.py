@@ -37,6 +37,7 @@ RISKY = ("send", "email", "e-mail", "mail", "reply", "message", "dm", "text", "p
          "book", "schedule", "invite", "call", "sudo", "install", "uninstall", "format", "kill", "shutdown")
 _RISKY = re.compile(r"(?<![a-z])(" + "|".join(sorted({re.escape(w) for w in RISKY}, key=len, reverse=True)) + r")", re.IGNORECASE)
 MAX_PROPOSALS = 200
+RANK_S = 36 * 3600
 KEEP_S = 120 * 86400  # done marks, plans and edits older than this are pruned
 _lock = threading.Lock()
 
@@ -184,6 +185,12 @@ class Store:
                 data["edits"].pop(session_id, None)
         return self._change(fn)
 
+    def rank(self, order: list[str], why: dict | None = None) -> dict:
+        """The order a fresh scan says to do the open tasks in, with a short why for each."""
+        ids = [str(i)[:200] for i in order if str(i).strip()][:20]
+        notes = {i: str((why or {}).get(i) or "")[:160] for i in ids}
+        return self._change(lambda data: data.__setitem__("rank", {"ids": ids, "why": notes, "at": self._clock()}))
+
     def propose(self, session_id: str, message: str, reason: str = "", needs_ok: bool = True, kind: str = "followup") -> dict:
         proposal = {
             "pid": uuid.uuid4().hex[:12],
@@ -269,6 +276,9 @@ def merge(task_list: list[dict], state: dict, now: float | None = None) -> list[
     plans = state.get("plans", {})
     edits = state.get("edits", {})
     skip = set((state.get("days") or {}).values()) | {state.get("everything")}
+    ranked = state.get("rank") or {}
+    # A scan's order is advice for the day: after RANK_S it no longer sorts the list.
+    order = ranked.get("ids", []) if now - float(ranked.get("at") or 0) < RANK_S else []
     out = []
     for t in task_list:
         if t["id"] in skip or t["title"].startswith(EVERYTHING_TITLE):
@@ -298,5 +308,7 @@ def merge(task_list: list[dict], state: dict, now: float | None = None) -> list[
             "edit": edit or None,
             "waiting_on": waiting,
             "status": status,
+            "rank": order.index(t["id"]) + 1 if t["id"] in order and not is_done else None,
+            "rank_why": (ranked.get("why") or {}).get(t["id"], "") if t["id"] in order else "",
         })
     return out

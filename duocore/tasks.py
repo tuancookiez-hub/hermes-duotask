@@ -227,22 +227,3 @@ def briefs(conn, since: float, until: float) -> list[dict]:
             out.append({"kind": "duo", "id": f"m{row['id']}", "at": row["timestamp"], "text": clip(text, 6000),
                         "files": files(text), "session": run["id"], "brief": True})
     return out
-
-
-def made_files(conn, since: float, limit: int = 120) -> list[dict]:
-    """Every file an agent handed over (a MEDIA: line in a final reply), newest first, one row per path."""
-    rows = conn.execute(
-        "select m.session_id, m.content, m.timestamp, s.title, s.source, s.hidden, s.archived from messages m "
-        "join sessions s on s.id = m.session_id where m.role = 'assistant' and m.timestamp >= ? "
-        "and m.content like '%MEDIA:%' order by m.timestamp desc limit 600",
-        (since,),
-    ).fetchall()
-    seen, out = set(), []
-    for r in rows:
-        if _skip(r):
-            continue
-        for path in files(text_of(r["content"])):
-            if path not in seen:
-                seen.add(path)
-                out.append({"path": path, "task": r["session_id"], "title": r["title"] or "", "at": r["timestamp"]})
-    return out[:limit]
