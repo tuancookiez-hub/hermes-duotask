@@ -1251,7 +1251,7 @@ function Nav({ rows, counts }) {
 /* ─── Everything feed ────────────────────────────────────────────────────── */
 
 /** Group feed items into blocks: date separators, and runs of updates from the same task under one header. */
-function groupFeed(items, seen) {
+function groupFeed(items, seen, opened = Infinity) {
   const blocks = []
   let marked = !seen
   let lastAt = 0
@@ -1263,7 +1263,7 @@ function groupFeed(items, seen) {
       lastDay = day
     }
     lastAt = item.at
-    if (!marked && item.at > seen && item.kind !== 'me') {
+    if (!marked && item.at > seen && item.at <= opened && item.kind !== 'me') {
       blocks.push({ kind: 'new', id: 'new' + item.id })
       marked = true
     }
@@ -1351,12 +1351,19 @@ function Feed({ byId, data, split }) {
   const state = useKey($live, today)
   const streamed = useKey($stream, today)
   const busy = Boolean(today && (state === 'working' || state === 'streaming' || state === 'starting'))
+  // Keep the streamed answer on screen until the saved reply arrives, so the thread never shrinks and
+  // jumps in the gap between the turn ending and the feed refreshing.
+  const hold = useRef({ text: '', count: 0, at: 0 })
+  if (streamed) hold.current = { text: streamed, count: items.length, at: Date.now() }
+  const tail = !busy && hold.current.text && items.length === hold.current.count && Date.now() - hold.current.at < 8000 ? hold.current.text : ''
   // What you had seen when you opened the page; the "New" line stays put while you read.
   const [seen] = useState(() => Number(ctx.storage.get('seen', 0)) || 0)
   useEffect(() => {
     if (items.length) ctx.storage.set('seen', Math.max(seen, ...items.map((i) => i.at)))
   }, [items.length])
-  const blocks = useMemo(() => groupFeed(items, seen), [items, seen])
+  // "New" marks what came in since your last visit, not replies you just watched arrive.
+  const [opened] = useState(() => Date.now() / 1000)
+  const blocks = useMemo(() => groupFeed(items, seen, opened), [items, seen, opened])
   // Like a chat app: what you might say next, from DuoTask's last answer; the starters on an empty thread.
   const lastDuo = [...items].reverse().find((i) => i.kind === 'duo' || i.kind === 'me')
   const suggestions = !items.length ? CHIPS : lastDuo?.kind === 'duo' ? nextOf(lastDuo.text) : []
@@ -1392,10 +1399,10 @@ function Feed({ byId, data, split }) {
               if (b.kind === 'followup') return jsx(TaskLine, { id: b.task, verb: b.auto ? 'Followed up on' : 'You followed up on', byId, title: b.title }, b.id)
               return null
             }),
-            busy
+            busy || tail
               ? jsxs('div', {
-                  className: 'dt-bubble',
-                  children: [streamed ? jsx(Markdown, { text: bodyOf(streamed) }) : null, jsxs('div', { className: 'dt-working', children: [jsx(Spin, {}), streamed ? '' : 'Looking through your tasks…'] })]
+                  className: 'dt-bubble dt-duo',
+                  children: [streamed || tail ? jsx(Markdown, { text: bodyOf(streamed || tail) }, 'm') : null, busy ? jsxs('div', { className: 'dt-working', children: [jsx(Spin, {}), streamed ? '' : 'Looking through your tasks…'] }, 'w') : null]
                 })
               : null,
             ...asks.map((p) => jsx(Proposal, { p, byId }, p.pid)),
@@ -1415,7 +1422,7 @@ function Feed({ byId, data, split }) {
           split ? null : jsx(IconButton, { name: 'checklist', tip: 'Show tasks', onClick: () => $view.set('tasks') })
         ]
       }),
-      jsx(Scroller, { stick: true, reset: 'feed', follow: `${items.length}:${busy}:${(streamed || '').length}`, children: body }),
+      jsx(Scroller, { stick: true, reset: 'feed', follow: `${items.length}:${busy}:${(streamed || '').length}:${tail ? 1 : 0}`, children: body }),
       jsx(Composer, {
         placeholder: 'Message DuoTask',
         onSend: talk,
@@ -1912,42 +1919,71 @@ function ChatView({ row }) {
 function Scroller({ children, stick, reset, follow }) {
   const box = useRef(null)
   const pinned = useRef(Boolean(stick))
+  const last = useRef(0)
+  const intent = useRef(0)
   const [away, setAway] = useState(false)
   const toBottom = (smooth) => {
     const el = box.current
     if (!el) return
-    el.scrollTo?.({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' }) ?? (el.scrollTop = el.scrollHeight)
     pinned.current = true
     setAway(false)
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
+    last.current = el.scrollTop
+    // Markdown and images settle a frame later; land on the real bottom.
+    requestAnimationFrame(() => {
+      const now = box.current
+      if (!now || !pinned.current || smooth) return
+      now.scrollTop = now.scrollHeight
+      last.current = now.scrollTop
+    })
   }
-  const measure = () => {
+  const onScroll = () => {
     const el = box.current
     if (!el) return
     const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-    pinned.current = gap < 80
-    setAway(gap > 160)
+    // Only you scrolling up lets go of the bottom. Content shrinking, a reply being swapped in or the
+    // page clamping its scroll never does, so a new message can't leave you stranded higher up.
+    const yours = Date.now() - intent.current < 1200
+    if (gap < 80) pinned.current = true
+    else if (yours && el.scrollTop < last.current - 2) pinned.current = false
+    last.current = el.scrollTop
+    setAway((stick ? !pinned.current : true) && gap > 160)
+  }
+  const mark = () => {
+    intent.current = Date.now()
   }
   useEffect(() => {
     pinned.current = Boolean(stick)
     if (stick) toBottom(false)
-    else measure()
+    else onScroll()
   }, [reset])
   useEffect(() => {
     if (pinned.current && stick) toBottom(false)
-    else measure()
+    else onScroll()
   }, [follow])
   useEffect(() => {
     const el = box.current
     if (!el || typeof ResizeObserver !== 'function') return undefined
-    // Markdown, images and late data change the height after render: keep the bottom in view if pinned.
-    const watch = new ResizeObserver(() => (pinned.current && stick ? toBottom(false) : measure()))
+    const watch = new ResizeObserver(() => (pinned.current && stick ? toBottom(false) : onScroll()))
+    watch.observe(el) // the box itself shrinks when suggestion buttons appear under it
     Array.from(el.children).forEach((child) => watch.observe(child))
     return () => watch.disconnect()
   })
+  useEffect(() => {
+    if (!stick) return undefined
+    // Coming back to the window after a reply landed: show it, as a chat app does.
+    const back = () => document.visibilityState === 'visible' && pinned.current && toBottom(false)
+    document.addEventListener('visibilitychange', back)
+    window.addEventListener('focus', back)
+    return () => {
+      document.removeEventListener('visibilitychange', back)
+      window.removeEventListener('focus', back)
+    }
+  }, [stick])
   return jsxs('div', {
     className: 'dt-scrollwrap',
     children: [
-      jsx('div', { ref: box, className: 'dt-detail', onScroll: measure, children }, 'b'),
+      jsx('div', { ref: box, className: 'dt-detail', onScroll, onWheel: mark, onTouchMove: mark, onPointerDown: mark, onKeyDown: mark, tabIndex: -1, children }, 'b'),
       away
         ? jsx('button', { type: 'button', className: 'dt-jump', title: 'Jump to latest', 'aria-label': 'Jump to latest', onClick: () => toBottom(true), children: icon('arrow-down') }, 'j')
         : null
