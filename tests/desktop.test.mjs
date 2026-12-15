@@ -6,7 +6,7 @@ import { test } from 'node:test'
 register('./desktop_stubs.mjs', import.meta.url)
 const { app } = await import('./desktop_sdk_stub.mjs')
 const mod = await import('../desktop/plugin.js')
-const { statusOf, rowOf, parseCard, firstSentence, fileKind, groupFeed, briefDue, todayKey, bodyOf, groupsOf, projectOf, chipMatch, isFolded } = mod.internals
+const { excerpt, quoted, statusOf, rowOf, parseCard, firstSentence, fileKind, groupFeed, briefDue, todayKey, bodyOf, groupsOf, projectOf, chipMatch, isFolded } = mod.internals
 
 const live = (extra = {}) => ({ live: {}, pending: {}, ...extra })
 const task = (extra = {}) => ({ id: 'a', state: 'review', status: 'review', revision: '4:1', message_count: 4, last_reply: 'All done. Tests pass.', asks: [], ...extra })
@@ -105,4 +105,14 @@ test('registers a page, a rail button, palette commands, events and the brief ti
   for (const name of ['approval.request', 'clarify.request', 'message.start', 'message.delta', 'message.complete', 'plugin.duotask.changed']) {
     assert.equal(typeof app.events[name], 'function', name)
   }
+})
+
+test('replying quotes the earlier message as markdown; excerpt is flat and short', () => {
+  const target = { who: 'DuoTask', text: '**Needs you**\n- [Fix the sitemap](#duotask:x): add it\nMEDIA:C:/out/a.zip' }
+  const out = quoted('which one first?', target)
+  assert.match(out, /^> Needs you - Fix the sitemap: add it/)
+  assert.match(out, /\n> — DuoTask, earlier\n\nwhich one first\?$/)
+  assert.ok(!out.includes('MEDIA'))
+  assert.equal(quoted('plain', null), 'plain')
+  assert.ok(excerpt('x'.repeat(400), 50).length <= 50 && excerpt('x'.repeat(400), 50).endsWith('…'))
 })

@@ -76,6 +76,7 @@ const $selected = atom(null) // stored task id shown in the side panel
 const $mode = atom('overview') // 'overview' | 'chat'
 const $tab = atom('all')
 const $query = atom('')
+const $reply = atom(null) // the feed message a reply quotes: { id, who, text }
 const $feedDays = atom(3)
 const $pending = atom({}) // stored id → 'approval' | 'clarify'
 const $live = atom({}) // stored id → live status from session.active_list or events
@@ -235,6 +236,45 @@ const bodyOf = (text) => String(text || '').replace(/^\s*MEDIA:.*$/gm, '').repla
 /** Replies DuoTask suggests you might send next, from its hidden last line. */
 const nextOf = (text) => (String(text || '').match(NEXT)?.[1] || '').split('|').map((t) => t.trim()).filter((t) => t && t.length < 60).slice(0, 3)
 const NEXT_RULE = 'End every reply with one hidden last line exactly like <!-- next: Show the error | Read the feedback --> listing 1 to 3 short things I would likely say next (under 6 words each, written as me). The page shows them as buttons.'
+
+/** One-line excerpt of a message, for the quote chip and the quoted text. */
+const excerpt = (text, max = 160) => {
+  const flat = bodyOf(text).replace(NEXT, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[#*`>_]/g, '').replace(/\s+/g, ' ').trim()
+  return flat.length > max ? flat.slice(0, max - 1).trimEnd() + '…' : flat
+}
+/** A reply quoting an earlier message; the quote travels as plain markdown so every chat shows it. */
+const quoted = (text, target) => (target ? `> ${excerpt(target.text, 300)}\n> — ${target.who}, earlier\n\n${text}` : text)
+
+/** The "Reply" affordance that appears on a message when you hover it (or right-click it). */
+function ReplyButton({ item }) {
+  const pick = (e) => {
+    e.stopPropagation()
+    e.preventDefault()
+    $reply.set($reply.get()?.id === item.id ? null : { id: item.id, who: item.who, text: item.text })
+  }
+  return jsxs('button', {
+    type: 'button',
+    className: 'dt-replybtn',
+    title: 'Reply to this message',
+    'aria-label': 'Reply to this message',
+    onClick: pick,
+    children: [icon('reply'), jsx('span', { children: 'Reply' }, 't')]
+  })
+}
+
+/** The message being replied to, shown above the message box. */
+function ReplyChip() {
+  const target = useValue($reply)
+  if (!target) return null
+  return jsxs('div', {
+    className: 'dt-replychip',
+    children: [
+      jsx('span', { className: 'dt-replybar' }, 'b'),
+      jsxs('span', { className: 'dt-replytext', children: [jsx('b', { children: `Replying to ${target.who}` }, 'w'), jsx('span', { children: excerpt(target.text, 140) }, 'e')] }, 't'),
+      jsx('button', { type: 'button', className: 'dt-replyx', title: 'Cancel reply', 'aria-label': 'Cancel reply', onClick: () => $reply.set(null), children: icon('close') }, 'x')
+    ]
+  })
+}
 
 /* ─── Status and titles ──────────────────────────────────────────────────── */
 
@@ -568,7 +608,8 @@ async function talk(text) {
   try {
     const tasks = queryClient.getQueryData([...KEY, 'tasks', $settings.get().days])
     const id = await ensureToday(tasks?.days)
-    await send(id, body)
+    await send(id, quoted(body, $reply.get()))
+    $reply.set(null)
     setTimeout(refresh, 800)
     return true
   } catch (err) {
@@ -935,6 +976,30 @@ const CSS = `
 .dt-page .dt-decide .dt-btn{border-radius:6px}
 .dt-page .dt-decide .dt-decide-head .dt-icon{border-radius:6px}
 .dt-page .dt-settings{border-radius:14px;padding:6px 8px}
+.dt-line{position:relative;display:flex}
+.dt-line > .dt-bubble{flex:0 1 auto}
+.dt-line-me{justify-content:flex-end}
+.dt-line-me .dt-me{flex:0 1 auto}
+.dt-replybtn{position:absolute;top:6px;right:-8px;transform:translateX(100%);display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 8px;
+ border-radius:999px;border:1px solid var(--dtp-line);background:var(--ui-bg-elevator,var(--portal-surface-floating,var(--ui-bg-editor)));color:var(--dtp-text2);font:inherit;font-size:12px;cursor:pointer;
+ opacity:0;pointer-events:none;transition:opacity .12s ease;z-index:2;white-space:nowrap}
+.dt-line:hover .dt-replybtn,.dt-line:focus-within .dt-replybtn{opacity:1;pointer-events:auto}
+.dt-replybtn:hover{color:var(--dtp-text);border-color:var(--dtp-text3)}
+.dt-line-me .dt-replybtn{right:auto;left:-8px;transform:translateX(-100%)}
+.dt-replychip{max-width:760px;width:100%;margin:0 auto 6px;display:flex;align-items:center;gap:10px;padding:8px 10px 8px 12px;border-radius:12px;border:1px solid var(--dtp-line);background:var(--dtp-card)}
+.dt-replybar{width:3px;align-self:stretch;border-radius:2px;background:var(--dtp-ink);flex:none}
+.dt-replytext{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.35}
+.dt-replytext b{font-size:12px;font-weight:600;color:var(--dtp-text)}
+.dt-replytext span{font-size:12px;color:var(--dtp-text3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dt-replyx{background:none;border:0;color:var(--dtp-text3);cursor:pointer;padding:2px;border-radius:6px;display:inline-flex}
+.dt-replyx:hover{color:var(--dtp-text);background:var(--dtp-hover)}
+/* In the narrow column the hover button can't stick out to the side, so it sits inside the corner. */
+.dt-split .dt-replybtn{right:6px;transform:none;top:-10px}
+.dt-split .dt-line-me .dt-replybtn{left:6px;right:auto}
+.dt-me-q{display:flex;flex-direction:column;gap:6px}
+.dt-me-quote{display:flex;gap:8px;font-size:12px;opacity:.85;line-height:1.4}
+.dt-me-quote > span:last-child{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap}
+.dt-me-qbar{width:3px;flex:none;border-radius:2px;background:currentColor;opacity:.5}
 .dt-filegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;padding:4px 16px 16px}
 .dt-filegrid .dt-file{max-width:none}
 `
@@ -1368,8 +1433,35 @@ function Proposal({ p, byId }) {
   })
 }
 
-const DuoBubble = memo(function DuoBubble({ text, files }) {
-  return jsxs('div', { className: 'dt-bubble dt-duo', children: [jsx(Collapse, { text: bodyOf(text), short: true }), jsx(Files, { paths: files })] })
+/** Your message. A reply that quotes an earlier one shows the quote as a block above your words. */
+function MyBubble({ text }) {
+  const lines = String(text).split('\n')
+  const quote = []
+  while (lines.length && lines[0].startsWith('> ')) quote.push(lines.shift().slice(2))
+  while (lines.length && !lines[0].trim()) lines.shift()
+  const rest = lines.join('\n')
+  if (!quote.length) return jsx('div', { className: 'dt-me', children: text })
+  return jsxs('div', {
+    className: 'dt-me dt-me-q',
+    children: [
+      jsxs('span', { className: 'dt-me-quote', children: [jsx('span', { className: 'dt-me-qbar' }, 'b'), jsx('span', { children: quote.join('\n') }, 't')] }, 'q'),
+      rest ? jsx('span', { children: rest }, 'r') : null
+    ]
+  })
+}
+
+const DuoBubble = memo(function DuoBubble({ id, text, files }) {
+  return jsxs('div', {
+    className: 'dt-line',
+    onContextMenu: (e) => {
+      e.preventDefault()
+      $reply.set($reply.get()?.id === id ? null : { id, who: 'DuoTask', text })
+    },
+    children: [
+      jsxs('div', { className: 'dt-bubble dt-duo', children: [jsx(Collapse, { text: bodyOf(text), short: true }), jsx(Files, { paths: files })] }, 'b'),
+      jsx(ReplyButton, { item: { id, who: 'DuoTask', text } }, 'r')
+    ]
+  })
 }, (a, b) => a.text === b.text && (a.files || []).join() === (b.files || []).join())
 
 const CHIPS = ["What's ongoing?", 'What needs me?', 'Summarise today', 'What got done this week?']
@@ -1423,9 +1515,9 @@ function Feed({ byId, data, split }) {
               if (b.kind === 'sep') return jsx('div', { className: 'dt-sep', children: b.label }, b.id)
               if (b.kind === 'new') return jsx('div', { className: 'dt-new', children: jsx('span', { children: 'New' }) }, b.id)
               if (b.kind === 'thread') return jsx(Thread, { block: b, byId }, b.id)
-              if (b.kind === 'me') return jsx('div', { className: 'dt-me', children: b.text }, b.id)
+              if (b.kind === 'me') return jsxs('div', { className: 'dt-line dt-line-me', onContextMenu: (e) => { e.preventDefault(); $reply.set($reply.get()?.id === b.id ? null : { id: b.id, who: 'you', text: b.text }) }, children: [jsx(MyBubble, { text: b.text }, 'm'), jsx(ReplyButton, { item: { id: b.id, who: 'you', text: b.text } }, 'r')] }, b.id)
               if (b.kind === 'duo' && /^ready\.?$/i.test(b.text.trim())) return null
-              if (b.kind === 'duo') return jsx(DuoBubble, { text: b.text, files: b.files }, b.id)
+              if (b.kind === 'duo') return jsx(DuoBubble, { id: b.id, text: b.text, files: b.files }, b.id)
               if (b.kind === 'started') return jsx(TaskLine, { id: b.task, verb: 'Started', byId, title: b.title }, b.id)
               if (b.kind === 'followup') return jsx(TaskLine, { id: b.task, verb: b.auto ? 'Followed up on' : 'You followed up on', byId, title: b.title }, b.id)
               return null
@@ -1457,11 +1549,16 @@ function Feed({ byId, data, split }) {
       jsx(Composer, {
         placeholder: 'Message DuoTask',
         onSend: talk,
-        children: jsxs('div', {
+        children: jsxs(Fragment, {
+          children: [
+            jsx(ReplyChip, {}, 'reply'),
+            jsxs('div', {
           className: 'dt-chips',
           children: [
             jsx(ScanButton, {}, 'scan'),
             ...(busy ? [] : suggestions).map((c) => jsx('button', { type: 'button', className: 'dt-chip', onClick: () => talk(c), children: c }, c))
+          ]
+        })
           ]
         })
       })
@@ -2160,6 +2257,7 @@ function Page() {
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
       if (e.key === 'j') step(1)
       else if (e.key === 'k') step(-1)
+      else if (e.key === 'Escape' && $reply.get()) $reply.set(null)
       else if (e.key === 'Escape' && $selected.get()) $selected.set(null)
       else return
       e.preventDefault()
@@ -2185,7 +2283,7 @@ function Page() {
 
 /* ─── Registration ───────────────────────────────────────────────────────── */
 
-export const internals = { projectOf, chipMatch, isFolded, css: CSS, atoms: { $view, $selected, $mode, $tab }, statusOf, cardOf, lineOf, rowOf, parseCard, firstSentence, fileKind, groupFeed, todayKey, briefDue, bodyOf, groupsOf }
+export const internals = { excerpt, quoted, projectOf, chipMatch, isFolded, css: CSS, atoms: { $view, $selected, $mode, $tab }, statusOf, cardOf, lineOf, rowOf, parseCard, firstSentence, fileKind, groupFeed, todayKey, briefDue, bodyOf, groupsOf }
 
 export default {
   id: ID,
@@ -2233,6 +2331,7 @@ export default {
       setTimeout(refresh, 600)
     })
     ctx.onEvent('plugin.duotask.changed', () => refresh())
+    $reply.set(null)
 
     const tick = () => {
       runBrief(false)
