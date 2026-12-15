@@ -30,7 +30,7 @@ has an **Undo**.
 
 ## What you get
 
-- **Everything:** your conversation with DuoTask (a fresh DuoTask chat each day, one continuous thread).
+- **Everything:** your conversation with DuoTask (one long-running chat with DuoTask, never a new one per day).
   Ask what is going on, what needs you, or for a summary, and hand it new work; it names tasks as links.
   Small lines mark the tasks it started and the follow-ups it sent. Other chats' replies stay in their tasks.
 - **Morning brief** at a time you pick (default 08:00), run as a Hermes routine named **DuoTask brief**
@@ -96,7 +96,7 @@ doesn't appear), and click the checklist icon on the left rail.
 - **Creates one Hermes routine,** **DuoTask brief**, while the morning brief is on, and keeps its time in
   step with your setting (turning the brief off removes it). Each run is one agent turn on your model.
 - **Sends chat messages without a click in these cases:**
-  - a fresh DuoTask chat each day when you first talk to it or press Write a brief now;
+  - the first message setting up your one DuoTask chat, the first time you talk to it;
   - new tasks the DuoTask chat starts because you asked it to;
   - safe follow-ups into other task chats, only if you turn on **Send safe follow-ups by itself**
     (off by default).

@@ -3,7 +3,7 @@
  *
  * DuoTask: do your task, together. A task companion for Hermes Desktop.
  *
- * - Everything: your conversation with DuoTask (a fresh DuoTask chat each day, opened by a morning
+ * - Everything: your one long-running conversation with DuoTask (started by a morning
  *   brief), with small lines for the tasks it started and the follow-ups it sent. Other chats' replies
  *   stay in their tasks.
  * - Tasks: each recent chat as a task with a status (Working, Needs input, Ready for review, Waiting on
@@ -70,7 +70,7 @@ let ctx = null
 
 /* ─── State ──────────────────────────────────────────────────────────────── */
 
-const $settings = atom({ ai: true, days: 7, notify: true, brief: true, briefAt: '08:00', follow: false, inbox: false, hideChats: true, sort: 'priority', group: 'none', hidden: [], chips: [], folded: {} })
+const $settings = atom({ ai: true, days: 7, notify: true, brief: true, briefAt: '08:00', follow: false, inbox: false, sort: 'priority', group: 'none', hidden: [], chips: [], folded: {} })
 const $view = atom('everything') // 'everything' | 'tasks'
 const $selected = atom(null) // stored task id shown in the side panel
 const $mode = atom('overview') // 'overview' | 'chat'
@@ -98,7 +98,6 @@ let resync = null
 function saveSettings(change) {
   const next = { ...$settings.get(), ...change }
   $settings.set(next)
-  if ('hideChats' in change) keepOutOfSidebar()
   if (['brief', 'briefAt', 'inbox'].some((key) => key in change)) {
     clearTimeout(resync)
     resync = setTimeout(syncRoutine, 1500) // the time box changes on every keystroke
@@ -537,7 +536,7 @@ async function runScan() {
   if ($scanning.get()) return
   $scanning.set(true)
   try {
-    const id = await ensureToday((await fetchTasks($settings.get().days)).days)
+    const id = await ensureToday(await fetchTasks($settings.get().days))
     briefing.add(id)
     await send(id, scanPrompt(), true)
   } catch (err) {
@@ -546,52 +545,37 @@ async function runScan() {
   }
 }
 
-/* DuoTask's daily chats are real Hermes chats, but they are not one-off sessions the user wants in the
- * sidebar's Home list (one more every day). They live in DuoTask; Hermes's list leaves them out. */
-async function keepOutOfSidebar() {
-  try {
-    const data = await rest('/tasks?days=1&limit=1')
-    const ids = [...new Set([...Object.values(data.days || {}), data.everything].filter(Boolean))]
-    const done = new Set(ctx.storage.get('hiddenChats', []) || [])
-    const want = Boolean($settings.get().hideChats)
-    for (const id of ids) {
-      if (want && !done.has(id)) {
-        await host.request('session.set_hidden', { session_id: id, hidden: true }).catch(() => null)
-        done.add(id)
-      } else if (!want && done.has(id)) {
-        await host.request('session.set_hidden', { session_id: id, hidden: false }).catch(() => null)
-        done.delete(id)
-      }
-    }
-    ctx.storage.set('hiddenChats', [...done].slice(-120))
-  } catch {
-    // Older gateways may not offer session.set_hidden; the chats then simply stay listed.
-  }
+/** One-time cleanup: earlier versions hid the DuoTask chats from Hermes's sidebar. Put them back. */
+async function unhideOldChats() {
+  const ids = ctx.storage.get('hiddenChats', []) || []
+  if (!ids.length) return
+  for (const id of ids) await host.request('session.set_hidden', { session_id: id, hidden: false }).catch(() => null)
+  ctx.storage.set('hiddenChats', [])
 }
 
 let opening = null
 const dayIds = {}
 
-async function ensureToday(days) {
+/** The one Everything chat with DuoTask. Made the first time, then reused every day, so the sidebar
+ *  never collects a chat per day and the conversation keeps its history. */
+async function ensureToday(data) {
   const key = todayKey()
-  if (days?.[key]) dayIds[key] = days[key]
-  if (dayIds[key]) return dayIds[key]
+  const days = data?.days || {}
+  const existing = days[key] || data?.everything || Object.values(days).filter(Boolean).sort().pop()
+  if (existing) {
+    dayIds[key] = existing
+    if (days[key] !== existing) await rest('/day', { method: 'POST', body: { date: key, id: existing } }).catch(() => null)
+    return existing
+  }
   if (opening) return opening
   opening = (async () => {
-    const label = new Date().toLocaleDateString([], { day: 'numeric', month: 'short' })
-    const created = unwrap(await host.request('session.create', { title: `${TITLE} · ${label}` }))
+    const created = unwrap(await host.request('session.create', { title: TITLE }))
     const id = created.stored_session_id || created.session_id
     put($alias, created.session_id, id)
-    // Another window may have claimed today first; its chat wins and this one stays empty.
+    // Another window may have made the chat first; its chat wins and this one stays empty.
     const owner = (await rest('/day', { method: 'POST', body: { date: key, id } })).days?.[key] || id
     dayIds[key] = owner
-    if (owner === id) {
-      unwrap(await host.request('prompt.submit', { session_id: created.session_id, text: SETUP, display_kind: 'hidden' }))
-      if ($settings.get().hideChats) {
-        await host.request('session.set_hidden', { session_id: id, hidden: true }).catch(() => null)
-        ctx.storage.set('hiddenChats', [...new Set([...(ctx.storage.get('hiddenChats', []) || []), id])].slice(-120))
-      }
-    }
+    if (owner === id) unwrap(await host.request('prompt.submit', { session_id: created.session_id, text: SETUP, display_kind: 'hidden' }))
     return owner
   })()
   try {
@@ -607,7 +591,7 @@ async function talk(text) {
   if (!body) return false
   try {
     const tasks = queryClient.getQueryData([...KEY, 'tasks', $settings.get().days])
-    const id = await ensureToday(tasks?.days)
+    const id = await ensureToday(tasks)
     await send(id, quoted(body, $reply.get()))
     $reply.set(null)
     setTimeout(refresh, 800)
@@ -628,7 +612,7 @@ async function runBrief(force) {
   briefTrying = true
   try {
     const data = await fetchTasks(settings.days)
-    const id = await ensureToday(data.days)
+    const id = await ensureToday(data)
     briefing.add(id)
     await send(id, briefPrompt().replace('Morning brief', force ? 'Brief' : 'Morning brief'), true)
     // A brief you ask for before the brief time doesn't replace the scheduled one.
@@ -1282,7 +1266,6 @@ function Settings() {
       jsx(AgentToggles, {}),
       toggle('follow', 'Send safe follow-ups by itself'),
       toggle('ai', 'AI plan cards'),
-      toggle('hideChats', 'Keep DuoTask chats out of the Hermes sidebar'),
       toggle('notify', 'Notify me when work comes back'),
       jsxs('div', {
         className: 'dt-setrow dt-setcol',
@@ -2340,7 +2323,7 @@ export default {
       else rest('/tasks?days=1&limit=1').then((d) => autoProposals(d.proposals), () => null)
     }
     ctx.setTimeout(syncRoutine, 1500)
-    ctx.setTimeout(keepOutOfSidebar, 2200)
+    ctx.setTimeout(unhideOldChats, 2200)
     ctx.setTimeout(tick, 5000)
     ctx.setInterval(tick, 60000)
 
