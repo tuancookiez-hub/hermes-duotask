@@ -100,7 +100,7 @@ def test_followups_that_act_outside_hermes_always_wait(home):
 def test_start_proposes_a_new_task(home):
     out = json.loads(tools.duotask_start({"prompt": "Research cheap hosting", "title": "Find hosting"}))
     p = tools.store.read()["proposals"][-1]
-    assert out["ok"] and p["kind"] == "new" and p["needs_ok"] is False and p["task"] == ""
+    assert out["ok"] and p["kind"] == "new" and p["needs_ok"] is True and p["task"] == ""  # waits for Do it
     tools.duotask_start({"prompt": "Tidy the downloads folder", "suggest": True})
     assert tools.store.read()["proposals"][-1]["needs_ok"] is True
 

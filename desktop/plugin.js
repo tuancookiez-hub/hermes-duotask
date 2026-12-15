@@ -651,7 +651,7 @@ async function runProposal(p, approved) {
 function autoProposals(list) {
   const settings = $settings.get()
   ;(list || [])
-    .filter((p) => p.state === 'pending' && !p.needs_ok && (p.kind === 'new' || settings.follow))
+    .filter((p) => p.state === 'pending' && !p.needs_ok && p.kind === 'followup' && settings.follow)
     .forEach((p) => runProposal(p, false))
 }
 

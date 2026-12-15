@@ -221,11 +221,11 @@ def duotask_start(args: dict, **_: Any) -> str:
     prompt = str(args.get("prompt") or "").strip()
     if not prompt:
         return json.dumps({"ok": False, "error": "Say what the new task should do."})
-    suggest = bool(args.get("suggest"))
-    proposal = store.propose("", prompt, reason=str(args.get("title") or ""), needs_ok=suggest, kind="new")
+    # Never started automatically: anything DuoTask read (email, other chats) could otherwise start work on
+    # its own. Every new task waits in Suggested until the user presses Do it.
+    proposal = store.propose("", prompt, reason=str(args.get("title") or ""), needs_ok=True, kind="new")
     _notify("proposal")
-    said = ("It is in the user's Suggested tab; it starts when they press Do it." if suggest
-            else "DuoTask will start it as its own chat within a minute; it shows up in Tasks.")
+    said = "It is in the user's Suggested tab; it starts when they press Do it."
     return json.dumps({"ok": True, "said": said, "pid": proposal["pid"]})
 
 
@@ -352,7 +352,7 @@ SCHEMAS = {
             "properties": {
                 "prompt": {"type": "string", "description": "The full request for the new chat, written as the user would."},
                 "title": {"type": "string", "description": "Short task name, 3 to 9 words."},
-                "suggest": {"type": "boolean", "description": "true = only suggest it (Suggested tab, waits for the user's Do it). Use for work YOU noticed; false when the user asked for it."},
+                "suggest": {"type": "boolean", "description": "New tasks always wait in Suggested for the user's Do it; this flag is kept for compatibility."},
             },
             "required": ["prompt"],
         },
