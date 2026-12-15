@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -170,7 +171,7 @@ def list_tasks(days: float = 7, limit: int = 80, now: float | None = None) -> li
 
 def _find(task_id: str) -> Path | None:
     sid = task_id[len(PREFIX):]
-    if not sid or any(c in sid for c in "/\\.") or not root().is_dir():
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", sid) or not root().is_dir():  # no glob or path characters
         return None
     return next(root().glob(f"*/{sid}.jsonl"), None)
 
