@@ -70,7 +70,7 @@ let ctx = null
 
 /* ─── State ──────────────────────────────────────────────────────────────── */
 
-const $settings = atom({ ai: true, days: 7, notify: true, brief: true, briefAt: '08:00', follow: false, inbox: false, sort: 'priority', group: 'none', hidden: [], chips: [], folded: {} })
+const $settings = atom({ ai: true, days: 7, notify: true, brief: true, briefAt: '08:00', follow: false, inbox: false, hideChats: true, sort: 'priority', group: 'none', hidden: [], chips: [], folded: {} })
 const $view = atom('everything') // 'everything' | 'tasks'
 const $selected = atom(null) // stored task id shown in the side panel
 const $mode = atom('overview') // 'overview' | 'chat'
@@ -97,6 +97,7 @@ let resync = null
 function saveSettings(change) {
   const next = { ...$settings.get(), ...change }
   $settings.set(next)
+  if ('hideChats' in change) keepOutOfSidebar()
   if (['brief', 'briefAt', 'inbox'].some((key) => key in change)) {
     clearTimeout(resync)
     resync = setTimeout(syncRoutine, 1500) // the time box changes on every keystroke
@@ -505,6 +506,29 @@ async function runScan() {
   }
 }
 
+/* DuoTask's daily chats are real Hermes chats, but they are not one-off sessions the user wants in the
+ * sidebar's Home list (one more every day). They live in DuoTask; Hermes's list leaves them out. */
+async function keepOutOfSidebar() {
+  try {
+    const data = await rest('/tasks?days=1&limit=1')
+    const ids = [...new Set([...Object.values(data.days || {}), data.everything].filter(Boolean))]
+    const done = new Set(ctx.storage.get('hiddenChats', []) || [])
+    const want = Boolean($settings.get().hideChats)
+    for (const id of ids) {
+      if (want && !done.has(id)) {
+        await host.request('session.set_hidden', { session_id: id, hidden: true }).catch(() => null)
+        done.add(id)
+      } else if (!want && done.has(id)) {
+        await host.request('session.set_hidden', { session_id: id, hidden: false }).catch(() => null)
+        done.delete(id)
+      }
+    }
+    ctx.storage.set('hiddenChats', [...done].slice(-120))
+  } catch {
+    // Older gateways may not offer session.set_hidden; the chats then simply stay listed.
+  }
+}
+
 let opening = null
 const dayIds = {}
 
@@ -521,7 +545,13 @@ async function ensureToday(days) {
     // Another window may have claimed today first; its chat wins and this one stays empty.
     const owner = (await rest('/day', { method: 'POST', body: { date: key, id } })).days?.[key] || id
     dayIds[key] = owner
-    if (owner === id) unwrap(await host.request('prompt.submit', { session_id: created.session_id, text: SETUP, display_kind: 'hidden' }))
+    if (owner === id) {
+      unwrap(await host.request('prompt.submit', { session_id: created.session_id, text: SETUP, display_kind: 'hidden' }))
+      if ($settings.get().hideChats) {
+        await host.request('session.set_hidden', { session_id: id, hidden: true }).catch(() => null)
+        ctx.storage.set('hiddenChats', [...new Set([...(ctx.storage.get('hiddenChats', []) || []), id])].slice(-120))
+      }
+    }
     return owner
   })()
   try {
@@ -1187,6 +1217,7 @@ function Settings() {
       jsx(AgentToggles, {}),
       toggle('follow', 'Send safe follow-ups by itself'),
       toggle('ai', 'AI plan cards'),
+      toggle('hideChats', 'Keep DuoTask chats out of the Hermes sidebar'),
       toggle('notify', 'Notify me when work comes back'),
       jsxs('div', {
         className: 'dt-setrow dt-setcol',
@@ -2210,6 +2241,7 @@ export default {
       else rest('/tasks?days=1&limit=1').then((d) => autoProposals(d.proposals), () => null)
     }
     ctx.setTimeout(syncRoutine, 1500)
+    ctx.setTimeout(keepOutOfSidebar, 2200)
     ctx.setTimeout(tick, 5000)
     ctx.setInterval(tick, 60000)
 
