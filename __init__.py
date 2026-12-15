@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-__version__ = "0.8.0"
+__version__ = "0.8.1"
 
 
 def register(ctx: Any) -> None:

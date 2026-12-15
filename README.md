@@ -33,7 +33,7 @@ has an **Undo**.
 - **Everything:** your conversation with DuoTask (one long-running chat with DuoTask, never a new one per day).
   Ask what is going on, what needs you, or for a summary, and hand it new work; it names tasks as links.
   Small lines mark the tasks it started and the follow-ups it sent. Other chats' replies stay in their tasks.
-- **Morning brief** at a time you pick (default 08:00), run as a Hermes routine named **DuoTask brief**
+- **Morning brief** (off by default; switch it on in Settings) at a time you pick (default 08:00), run as a Hermes routine named **DuoTask brief**
   (it shows under Routines, runs even when Desktop is closed, and each brief lands in your Inbox and in
   Everything): at most six short lines you can take in at a
   glance: an overview, what needs you, and where to start. Optionally (**Check my email in the brief**, off
@@ -93,8 +93,10 @@ doesn't appear), and click the checklist icon on the left rail.
 - **Writes** only its own state, `$HERMES_HOME/plugin-data/duotask/state.json` (done marks, plan cards,
   your edits, the day chats, follow-ups; entries older than 120 days are pruned), and its settings in
   Desktop plugin storage.
-- **Creates one Hermes routine,** **DuoTask brief**, while the morning brief is on, and keeps its time in
-  step with your setting (turning the brief off removes it). Each run is one agent turn on your model.
+- **Creates one Hermes routine,** **DuoTask brief**, only after you switch the morning brief on in Settings,
+  and keeps its time in step with your setting (turning the brief off removes it). Opening the page never
+  schedules anything. Each run is one agent turn on your model. In a brief DuoTask only reports and suggests;
+  it never sends messages or changes tasks on its own.
 - **Sends chat messages without a click in these cases:**
   - the first message setting up your one DuoTask chat, the first time you talk to it;
   - new tasks the DuoTask chat starts because you asked it to;

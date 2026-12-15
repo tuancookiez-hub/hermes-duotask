@@ -1,7 +1,7 @@
 {
   "name": "duotask",
   "label": "DuoTask",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Read-only task routes for the DuoTask Desktop page.",
   "tab": { "hidden": true },
   "entry": "index.js",

@@ -70,7 +70,7 @@ let ctx = null
 
 /* ─── State ──────────────────────────────────────────────────────────────── */
 
-const $settings = atom({ ai: true, days: 7, notify: true, brief: true, briefAt: '08:00', follow: false, inbox: false, sort: 'priority', group: 'none', hidden: [], chips: [], folded: {} })
+const $settings = atom({ ai: true, days: 7, notify: true, brief: false, briefAt: '08:00', follow: false, inbox: false, sort: 'priority', group: 'none', hidden: [], chips: [], folded: {} })
 const $view = atom('everything') // 'everything' | 'tasks'
 const $selected = atom(null) // stored task id shown in the side panel
 const $mode = atom('overview') // 'overview' | 'chat'
@@ -477,7 +477,7 @@ For each email that needs real action from me (not just reading), also call duot
 Last line: "Start with" and the single most useful next step.
 Leave out tasks that are fine or only ready for review unless there are none that need me; the Tasks page lists them.
 ${NEXT_RULE}
-Tasks from other agents (from Claude Code or Codex) are read-only: include them like any task, with the agent's name, but never follow up on them. For a stopped or quiet Hermes task with a clear next step, call duotask_followup (needs_ok true if it acts outside Hermes) without writing about it. If a task's card is out of date with what you read, fix it with duotask_update silently.`
+Tasks from other agents (from Claude Code or Codex) are read-only: include them like any task, with the agent's name, but never follow up on them. Do not send messages or change tasks on your own in a brief; anything you suggest goes to my Suggested tab and waits for me.`
 }
 
 /* The scheduled brief is a real Hermes routine named JOB, kept in step with DuoTask's settings: it runs
@@ -497,13 +497,15 @@ async function syncRoutine() {
   if (syncing) return syncing
   syncing = (async () => {
     const settings = $settings.get()
-    const sig = settings.brief ? `${settings.briefAt}|${settings.inbox ? 1 : 0}|2` : 'off'
+    const on = settings.brief === true
+    const sig = on ? `${settings.briefAt}|${settings.inbox ? 1 : 0}|3` : 'off'
     const listed = unwrap(await host.request('cron.manage', { action: 'list', include_disabled: true }))
     const jobs = (listed?.jobs || []).filter((j) => j.name === JOB)
     routineOk = true
-    if (ctx.storage.get('routine', '') === sig && jobs.length === (settings.brief ? 1 : 0)) return
+    if (ctx.storage.get('routine', '') === sig && jobs.length === (on ? 1 : 0)) return
     for (const job of jobs) unwrap(await host.request('cron.manage', { action: 'remove', name: job.job_id }))
-    if (settings.brief) {
+    if (settings.brief === true) {
+      // Only once the user has switched the morning brief on: opening the page never schedules a job by itself.
       const made = unwrap(await host.request('cron.manage', { action: 'add', name: JOB, schedule: cronAt(settings.briefAt), prompt: briefPrompt(true), deliver: 'inbox' }))
       if (made?.success === false || made?.error) throw new Error(made.error || 'Could not create the routine')
     }
