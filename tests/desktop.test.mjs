@@ -66,7 +66,7 @@ test('groups: Important, Ready for review, Resolved; status, project and agent g
   assert.deepEqual(names(groupsOf(rows, { sort: 'priority' })), ['important:needs_input,working,waiting', 'review:review', 'done:done'])
   assert.deepEqual(names(groupsOf(rows, { sort: 'recent' })), ['important:waiting,working,needs_input', 'review:review', 'done:done'])
   assert.deepEqual(names(groupsOf(rows, { hidden: ['waiting', 'done'] })), ['important:needs_input,working', 'review:review', 'done:'])
-  assert.equal(groupsOf(rows, { sort: 'status' }).length, 7)
+  assert.equal(groupsOf(rows, { sort: 'status' }).length, 8)
   assert.deepEqual(names(groupsOf(rows, { group: 'project' })), ['project:MapLocal:needs_input,working', 'project:Other:review,waiting', 'done:done'])
   assert.deepEqual(names(groupsOf(rows, { chips: ['st:needs', 'st:working'] })), ['important:needs_input,working', 'review:', 'done:'])
   assert.deepEqual(names(groupsOf(rows, { words: 'maplocal needs' })), ['important:needs_input', 'review:', 'done:'])
@@ -105,6 +105,14 @@ test('registers a page, a rail button, palette commands, events and the brief ti
   for (const name of ['approval.request', 'clarify.request', 'message.start', 'message.delta', 'message.complete', 'plugin.duotask.changed']) {
     assert.equal(typeof app.events[name], 'function', name)
   }
+})
+
+test('a dropped task sits in its own section, not in Important, and is not ranked', () => {
+  const mk = (id, status, rank) => ({ status, title: id, line: '', task: { title: id, updated_at: 1, message_count: 3, rank } })
+  const rows = [mk('a', 'needs_input', 1), mk('b', 'dropped', null), mk('c', 'done', null)]
+  const g = groupsOf(rows, { sort: 'priority' })
+  assert.deepEqual(g.map(([n, , l]) => `${n}:${l.map((r) => r.task.title).join()}`), ['important:a', 'review:', 'dropped:b', 'done:c'])
+  assert.equal(isFolded('dropped', {}), true)
 })
 
 test('replying quotes the earlier message as markdown; excerpt is flat and short', () => {

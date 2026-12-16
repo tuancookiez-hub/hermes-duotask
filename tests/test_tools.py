@@ -93,3 +93,21 @@ def test_scan_order_leads_the_list_and_expires(home):
     rank = tools.store.read()["rank"]
     assert rank["ids"] == ["b", "a"] and rank["why"]["b"] == "Apple waits on you"
     assert not json.loads(tools.duotask_rank({"order": []}))["ok"]
+
+
+def test_drop_a_task_the_user_moved_on_from(home):
+    out = call("duotask_update", id="a", dropped=True, note="Moved on to the new app")
+    assert out["ok"] and out["dropped"] is True
+    assert [t["title"] for t in call("duotask_list")["tasks"]] == ["Plan launch"]
+    assert [t["title"] for t in call("duotask_list", status="dropped")["tasks"]] == ["Ship the site"]
+    saved = json.loads((home / "plugin-data" / "duotask" / "state.json").read_text())
+    assert saved["dropped"]["a"]["note"] == "Moved on to the new app"
+    # A dropped task is never in the scan's rank order, and the chat moving on brings it back.
+    call("duotask_rank", order=["a"])
+    row = next(t for t in call("duotask_list", status="all")["tasks"] if t["id"] == "a")
+    assert row["status"] == "Dropped" and row.get("rank") is None
+    conn = sqlite3.connect(home / "state.db")
+    conn.execute("update sessions set message_count = 9 where id = 'a'")
+    conn.commit()
+    conn.close()
+    assert "Ship the site" in [t["title"] for t in call("duotask_list")["tasks"]]

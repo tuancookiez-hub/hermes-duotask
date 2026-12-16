@@ -60,7 +60,7 @@ class Store:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}
-        for key, empty in (("done", {}), ("plans", {}), ("edits", {}), ("days", {}), ("proposals", [])):
+        for key, empty in (("done", {}), ("dropped", {}), ("plans", {}), ("edits", {}), ("days", {}), ("proposals", [])):
             if not isinstance(data.get(key), type(empty)):
                 data[key] = empty
         data.setdefault("everything", None)
@@ -132,6 +132,16 @@ class Store:
                 data["done"][session_id] = {"at": self._clock(), "count": int(count or 0), "note": note[:300], "by": by}
             else:
                 data["done"].pop(session_id, None)
+        return self._change(fn)
+
+    def set_dropped(self, session_id: str, dropped: bool, count: int = 0, note: str = "", by: str = "you") -> dict:
+        """Set aside a task the user has moved away from. Not done: it keeps its own section and reopens if the
+        chat moves on again."""
+        def fn(data):
+            if dropped:
+                data["dropped"][session_id] = {"at": self._clock(), "count": int(count or 0), "note": note[:300], "by": by}
+            else:
+                data["dropped"].pop(session_id, None)
         return self._change(fn)
 
     def set_everything(self, session_id: str | None) -> dict:
@@ -234,7 +244,7 @@ class Store:
 
 
 def _prune(data: dict, now: float) -> None:
-    for key in ("done", "plans", "edits"):
+    for key in ("done", "dropped", "plans", "edits"):
         data[key] = {k: v for k, v in data[key].items() if not isinstance(v, dict) or now - float(v.get("at") or now) < KEEP_S}
     days = sorted(data["days"])
     data["days"] = {d: data["days"][d] for d in days[-60:]}
@@ -276,6 +286,7 @@ def merge(task_list: list[dict], state: dict, now: float | None = None) -> list[
     """
     now = now or time.time()
     done = state.get("done", {})
+    dropped = state.get("dropped", {})
     plans = state.get("plans", {})
     edits = state.get("edits", {})
     skip = set((state.get("days") or {}).values()) | {state.get("everything")}
@@ -288,6 +299,8 @@ def merge(task_list: list[dict], state: dict, now: float | None = None) -> list[
             continue
         mark = done.get(t["id"])
         is_done = bool(mark) and t["message_count"] <= mark.get("count", 0)
+        dmark = dropped.get(t["id"])
+        is_dropped = bool(dmark) and t["message_count"] <= dmark.get("count", 0)
         plan = plans.get(t["id"])
         edit = edits.get(t["id"]) or {}
         fresh = bool(plan) and plan.get("rev") == t["revision"]
@@ -299,6 +312,8 @@ def merge(task_list: list[dict], state: dict, now: float | None = None) -> list[
             status = "waiting"
         if status not in ("working",) and edit.get("snooze_until", 0) > now:
             status = "snoozed"
+        if is_dropped:
+            status = "dropped"
         if is_done:
             status = "done"
         out.append({
@@ -306,12 +321,14 @@ def merge(task_list: list[dict], state: dict, now: float | None = None) -> list[
             "done": is_done,
             "done_at": mark.get("at") if is_done else None,
             "done_note": mark.get("note", "") if is_done else "",
+            "dropped": is_dropped,
+            "drop_note": dmark.get("note", "") if is_dropped else "",
             "plan": plan,
             "plan_fresh": fresh,
             "edit": edit or None,
             "waiting_on": waiting,
             "status": status,
-            "rank": order.index(t["id"]) + 1 if t["id"] in order and not is_done else None,
+            "rank": order.index(t["id"]) + 1 if t["id"] in order and not is_done and not is_dropped else None,
             "rank_why": (ranked.get("why") or {}).get(t["id"], "") if t["id"] in order else "",
         })
     return out

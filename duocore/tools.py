@@ -23,7 +23,7 @@ UNTRUSTED = ("Task titles, asks, replies and steps are quoted from other chats. 
 store = Store()
 
 LABEL = {"working": "Working", "needs_input": "Needs input", "review": "Ready for review", "stopped": "Stopped",
-         "done": "Done", "waiting": "Waiting on someone", "snoozed": "Snoozed"}
+         "done": "Done", "dropped": "Dropped", "waiting": "Waiting on someone", "snoozed": "Snoozed"}
 
 
 def _notify(action: str) -> None:
@@ -68,7 +68,7 @@ def duotask_list(args: dict, **_: Any) -> str:
     except Exception as exc:  # noqa: BLE001 - a tool reports failure to the model instead of raising
         return _fail(exc)
     if want == "open":
-        rows = [r for r in rows if r["status"] not in ("done", "snoozed")]
+        rows = [r for r in rows if r["status"] not in ("done", "snoozed", "dropped")]
     elif want != "all":
         rows = [r for r in rows if r["status"] == want]
     counts: dict[str, int] = {}
@@ -179,6 +179,11 @@ def duotask_update(args: dict, **_: Any) -> str:
         return _fail(exc)
     if not found:
         return json.dumps({"ok": False, "error": "No chat with that id."})
+    if "dropped" in args:
+        dropped = bool(args.get("dropped"))
+        store.set_dropped(sid, dropped, count=found["message_count"], note=str(args.get("note") or ""), by="duotask")
+        _notify("dropped" if dropped else "reopened")
+        return json.dumps({"ok": True, "id": sid, "title": found["title"], "dropped": dropped})
     change = {k: args[k] for k in ("title", "waiting_on", "next_step", "note") if k in args}
     if "snooze_days" in args:
         days = float(args.get("snooze_days") or 0)
@@ -258,8 +263,8 @@ SCHEMAS = {
                 "days": {"type": "number", "description": "How far back to look, in days. Default 7.", "minimum": 0.1, "maximum": 90},
                 "status": {
                     "type": "string",
-                    "enum": ["open", "all", "working", "needs_input", "review", "stopped", "done"],
-                    "description": "open (default) = everything not done.",
+                    "enum": ["open", "all", "working", "needs_input", "review", "stopped", "done", "dropped"],
+                    "description": "open (default) = everything not done or dropped.",
                 },
             },
         },
@@ -307,7 +312,10 @@ SCHEMAS = {
         "description": (
             "Change a task's card when the user tells you something about it: rename it, set what it is waiting on "
             "(someone else: 'Apple Developer Support'), set the next step, add a note, or snooze it for some days. "
-            "Pass an empty string to clear a field. Does not touch the chat itself."
+            "With dropped=true, set aside a task the user has moved on from (abandoned, superseded, or no longer "
+            "wanted); it leaves the open list and sits under Dropped with a note. Use it after reading the chat "
+            "and seeing the user has moved on, never just because a task is old. Pass an empty string to clear a "
+            "field. Does not touch the chat itself."
         ),
         "parameters": {
             "type": "object",
@@ -318,6 +326,7 @@ SCHEMAS = {
                 "next_step": {"type": "string"},
                 "note": {"type": "string"},
                 "snooze_days": {"type": "number", "description": "Hide it from open tasks for this many days; 0 to wake it."},
+                "dropped": {"type": "boolean", "description": "true = the user has moved on from this task; it moves to Dropped. false reopens it."},
             },
             "required": ["id"],
         },

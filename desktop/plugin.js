@@ -53,6 +53,7 @@ const LABEL = {
   waiting: 'Waiting',
   stopped: 'Stopped',
   snoozed: 'Snoozed',
+  dropped: 'Dropped',
   done: 'Done'
 }
 
@@ -62,7 +63,8 @@ const SECTIONS = [
   ['review', 'Ready for review'],
   ['waiting', 'Waiting on someone'],
   ['stopped', 'Stopped'],
-  ['snoozed', 'Snoozed']
+  ['snoozed', 'Snoozed'],
+  ['dropped', 'Dropped']
 ]
 
 
@@ -432,6 +434,21 @@ async function setDone(task, done) {
   refresh()
 }
 
+async function setDropped(task, dropped) {
+  await rest('/drop', { method: 'POST', body: { id: task.id, dropped, count: task.message_count } })
+  refresh()
+}
+
+/** Put back a task the scan (or you) set aside. */
+async function toggleDropped(task) {
+  try {
+    await setDropped(task, false)
+    host.notify({ kind: 'info', message: 'Moved back to your tasks.' })
+  } catch (err) {
+    host.notifyError?.(err, 'Could not change this task.')
+  }
+}
+
 async function toggleDone(task) {
   const done = task.status === 'done'
   try {
@@ -527,8 +544,9 @@ function scanPrompt() {
 Call duotask_list (days 7, status all). Read (duotask_read) any task that needs me, looks stuck, or whose card seems out of date.${inbox ? `
 Also check my email from the last 2 days with the email tools you have (read-only: never send, reply, archive, label or delete). For mail that needs action, call duotask_start with suggest true so it waits in my Suggested tab.` : ''}
 Then call duotask_rank with my open tasks in the order I should do them (at most 10): what someone is waiting on, what unblocks other work, deadlines, then quick wins. Give each a why of a few words.
-If something I should do has no task yet (a reply I owe, an obvious next step), suggest it with duotask_start (suggest true). Fix out-of-date cards with duotask_update. Tasks from other agents (Claude Code, Codex) are read-only: rank them but never follow up on them.
-Then reply in at most 6 short lines, no headings: the top 3 in order as "[task title](#duotask:ID): why", then one line on anything new you suggested.
+If something I should do has no task yet (a reply I owe, an obvious next step), suggest it with duotask_start (suggest true). Fix out-of-date cards with duotask_update. Tasks from other agents (Claude Code, Codex) are read-only: rank them, but you may set one aside with duotask_update dropped true like any other task; never follow up on them.
+If a task's chat shows I have moved on from it (abandoned, replaced by other work, or I said I would not do it), call duotask_update with dropped true and a short note of why (under 10 words, e.g. 'Moved on to the new app'). Do not drop a task just because it is old or quiet. Never mark a task done yourself: only I do that.
+Then reply in at most 6 short lines, no headings: the top 3 in order as "[task title](#duotask:ID): why", then one line on anything new you suggested or set aside (Set aside: <title>) if any.
 ${NEXT_RULE}`
 }
 
@@ -754,7 +772,7 @@ const CSS = `
 .dt-row .dt-next{grid-column:2/4;color:var(--dtp-text3);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.85}
 .dt-st{font-weight:500}
 .dt-st-working{color:var(--dtp-ink)}.dt-st-needs_input{color:var(--dtp-needs)}.dt-st-review{color:var(--dtp-ready)}
-.dt-st-waiting,.dt-st-stopped,.dt-st-snoozed{color:var(--dtp-text3)}.dt-st-done{color:var(--dtp-text3)}
+.dt-st-waiting,.dt-st-stopped,.dt-st-snoozed,.dt-st-dropped{color:var(--dtp-text3)}.dt-st-done{color:var(--dtp-text3)}
 .dt-ring2{display:block;flex:none;margin-top:2px;overflow:visible}
 .dt-spinring{animation:dt-spin 1.1s linear infinite;transform-origin:50% 50%}
 @keyframes dt-spin{to{transform:rotate(360deg)}}
@@ -1583,10 +1601,14 @@ function Row({ row, selected, words }) {
         : jsx('span', {
             className: 'dt-tick' + (pop ? ' dt-pop' : '') + (row.status === 'done' ? ' dt-isdone' : ''),
             role: 'button',
-            title: row.status === 'done' ? 'Reopen' : 'Mark as done',
+            title: row.status === 'done' || row.status === 'dropped' ? 'Reopen' : 'Mark as done',
             onClick: (event) => {
               event.stopPropagation()
               if (pop) return
+              if (row.status === 'dropped') {
+                toggleDropped(row.task)
+                return
+              }
               setPop(true)
               // Let the tick land before the row moves to Resolved.
               setTimeout(() => {
@@ -1594,7 +1616,7 @@ function Row({ row, selected, words }) {
                 toggleDone(row.task)
               }, 420)
             },
-            children: [jsx(Ring, { status: row.status, progress: row.progress }, 'r'), jsx('span', { className: 'dt-tickmark', children: TICK(row.status === 'done') }, 'c')]
+            children: [jsx(Ring, { status: row.status === 'dropped' ? 'review' : row.status, progress: row.progress }, 'r'), jsx('span', { className: 'dt-tickmark', children: TICK(row.status === 'done') }, 'c')]
           }),
       jsxs('div', { className: 'dt-title', children: [row.task.rank ? jsx('span', { className: 'dt-rank', title: row.task.rank_why || 'From your last scan', children: row.task.rank }, 'n') : null, ...[].concat(marked(row.title, words))] }),
       jsx('div', { className: 'dt-age', children: planning ? jsx(Spin, {}) : ago(row.task.updated_at) }),
@@ -1603,12 +1625,12 @@ function Row({ row, selected, words }) {
         children: [
           AGENTS[row.task.source] ? jsx('span', { className: 'dt-srctag', title: row.task.cwd || '', children: [AGENTS[row.task.source], row.task.project].filter(Boolean).join(' · ') }, 'a') : null,
           jsx('span', { className: `dt-st dt-st-${row.status}`, children: row.status === 'waiting' && row.task.waiting_on ? `Waiting on ${row.task.waiting_on}` : LABEL[row.status] }, 's'),
-          row.line && row.status !== 'waiting' ? ` · ${row.line}` : ''
+          row.status === 'dropped' && row.task.drop_note ? ` · ${row.task.drop_note}` : row.line && row.status !== 'waiting' && row.status !== 'dropped' ? ` · ${row.line}` : ''
         ]
       }),
-      row.task.rank_why && row.status !== 'done'
+      row.task.rank_why && row.status !== 'done' && row.status !== 'dropped'
         ? jsx('div', { className: 'dt-next', children: `Do next: ${row.task.rank_why}` })
-        : row.card.next && row.status !== 'done' ? jsx('div', { className: 'dt-next', children: `Next: ${row.card.next}` }) : null,
+        : row.card.next && row.status !== 'done' && row.status !== 'dropped' ? jsx('div', { className: 'dt-next', children: `Next: ${row.card.next}` }) : null,
       jsx(Files, { paths: row.task.files })
     ]
   })
@@ -1658,7 +1680,7 @@ function AddTask() {
   })
 }
 
-const PRIORITY = ['needs_input', 'working', 'review', 'waiting', 'stopped', 'snoozed']
+const PRIORITY = ['needs_input', 'working', 'review', 'waiting', 'stopped', 'snoozed', 'dropped']
 const SECTION_LABEL = Object.fromEntries(SECTIONS)
 
 const AGENT_OF = (r) => AGENTS[r.task.source] || 'Hermes'
@@ -1704,20 +1726,22 @@ function groupsOf(all, opts = {}) {
   const recent = (a, b) => b.task.updated_at - a.task.updated_at
   const ranked = (r) => (r.task.rank ? r.task.rank : 999)
   const order = sort === 'recent' ? recent : (a, b) => ranked(a) - ranked(b) || PRIORITY.indexOf(a.status) - PRIORITY.indexOf(b.status) || recent(a, b)
-  const open = all.filter((r) => r.status !== 'done' && keep(r)).sort(order)
+  const live = (r) => r.status !== 'done' && r.status !== 'dropped'
+  const open = all.filter((r) => live(r) && keep(r)).sort(order)
   const done = all.filter((r) => r.status === 'done' && keep(r)).sort(recent)
+  const dropped = all.filter((r) => r.status === 'dropped' && keep(r)).sort(recent)
   if (sort === 'status')
-    return [...PRIORITY.map((st) => [st, SECTION_LABEL[st], open.filter((r) => r.status === st)]), ['done', 'Resolved', done]]
+    return [...PRIORITY.map((st) => [st, SECTION_LABEL[st], all.filter((r) => r.status === st && keep(r)).sort(order)]), ['done', 'Resolved', done]]
   if (opts.group === 'project' || opts.group === 'agent') {
     const key = opts.group === 'project' ? projectOf : AGENT_OF
     const names = [...new Set(open.map(key))].sort((x, y) => (x === 'Other') - (y === 'Other') || x.localeCompare(y))
-    return [...names.map((n) => [`${opts.group}:${n}`, n, open.filter((r) => key(r) === n)]), ['done', 'Resolved', done]]
+    return [...names.map((n) => [`${opts.group}:${n}`, n, open.filter((r) => key(r) === n)]), ...(dropped.length ? [['dropped', 'Dropped', dropped]] : []), ['done', 'Resolved', done]]
   }
   const later = (r) => r.status === 'review' && !r.task.rank
-  return [['important', 'Important', open.filter((r) => !later(r))], ['review', 'Ready for review', open.filter(later)], ['done', 'Resolved', done]]
+  return [['important', 'Important', open.filter((r) => !later(r))], ['review', 'Ready for review', open.filter(later)], ...(dropped.length ? [['dropped', 'Dropped', dropped]] : []), ['done', 'Resolved', done]]
 }
 
-const FOLDED = { review: true, done: true, snoozed: true, stopped: true }
+const FOLDED = { review: true, done: true, snoozed: true, stopped: true, dropped: true }
 const isFolded = (name, folded) => (name in (folded || {}) ? folded[name] : Boolean(FOLDED[name]))
 
 /** Highlight the search words in a title. */
@@ -1954,7 +1978,9 @@ function Overview({ row }) {
         children:
           row.status === 'done'
             ? jsxs('button', { type: 'button', className: 'dt-btn', onClick: () => toggleDone(row.task), children: [icon('issue-reopened'), 'Reopen'] })
-            : working
+            : row.status === 'dropped'
+              ? jsxs('button', { type: 'button', className: 'dt-btn', onClick: () => toggleDropped(row.task), children: [icon('issue-reopened'), 'Move back to my tasks'] })
+              : working
               ? null
               : jsxs('button', { type: 'button', className: 'dt-btn', onClick: () => toggleDone(row.task), children: [icon('check'), 'Mark as done'] })
       })
@@ -2155,7 +2181,9 @@ function TaskPanel({ row, index, total, onStep, narrow }) {
           jsx(IconButton, { name: 'chevron-left', tip: 'Previous task (k)', disabled: index <= 0, onClick: () => onStep(-1) }),
           jsx(IconButton, { name: 'chevron-right', tip: 'Next task (j)', disabled: index < 0 || index >= total - 1, onClick: () => onStep(1) }),
           AGENTS[row.task.source] ? null : jsx(IconButton, { name: 'link-external', tip: 'Open in Hermes', onClick: () => openChat(row.task.id) }),
-          jsx(IconButton, { name: row.status === 'done' ? 'issue-reopened' : 'check', tip: row.status === 'done' ? 'Reopen' : 'Mark as done', on: row.status === 'done', onClick: () => toggleDone(row.task) })
+          row.status === 'dropped'
+            ? jsx(IconButton, { name: 'issue-reopened', tip: 'Move back to my tasks', on: true, onClick: () => toggleDropped(row.task) })
+            : jsx(IconButton, { name: row.status === 'done' ? 'issue-reopened' : 'check', tip: row.status === 'done' ? 'Reopen' : 'Mark as done', on: row.status === 'done', onClick: () => toggleDone(row.task) })
         ]
       }),
       jsx(Scroller, {

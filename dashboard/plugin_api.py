@@ -245,3 +245,23 @@ def proposal(body: dict):
     if state not in ("sent", "auto", "dismissed", "failed"):
         return {"ok": False, "error": "Unknown state."}
     return _answer(lambda _: {"proposal": store.settle(pid, state, task=str(body.get("task") or ""))}, db=False)
+
+@router.post("/drop")
+def drop(body: dict):
+    sid = str(body.get("id") or "")
+    if not sid:
+        return {"ok": False, "error": "No task id."}
+
+    def work(_):
+        count = body.get("count")
+        if (not isinstance(count, int) or count <= 0) and sources.owner(sid):
+            count = (sources.task(sid) or {}).get("message_count", 0)
+        elif not isinstance(count, int) or count <= 0:
+            with closing(core.connect()) as conn:
+                row = conn.execute("select message_count from sessions where id = ?", (sid,)).fetchone()
+            count = row["message_count"] if row else 0
+        store.set_dropped(sid, bool(body.get("dropped", True)), count=count, note=str(body.get("note") or "")[:300])
+        tools._notify("dropped" if body.get("dropped", True) else "reopened")
+        return {"id": sid}
+
+    return _answer(work, db=False)

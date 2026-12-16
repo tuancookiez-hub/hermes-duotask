@@ -50,6 +50,7 @@ has an **Undo**.
   (the conversation in place), switched with the small card above **Reply to task**. Replies go into
   that task's own chat. **Open chat** jumps to the chat in Hermes.
 - **Sessions** in the left column (files live in Hermes's own Library).
+- **Set aside (dropped):** when a scan reads a task's chat and sees you've moved on (abandoned, replaced, or you said you wouldn't do it), it moves the task to **Dropped** with a one-line why. Dropped tasks are not ranked and leave the open list; the tick or **Move back to my tasks** reopens one. A scan never marks a task done.
 - **Other agents (optional, off by default):** if DuoTask finds Claude Code or Codex sessions on your
   computer, it asks once whether to show them in Tasks, tagged with the agent and project. They are
   read-only: the panel offers a **Copy resume command** button instead of a reply box. Turn each one on
