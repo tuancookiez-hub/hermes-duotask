@@ -152,6 +152,13 @@ def _when(value) -> float | None:
     return None
 
 
+@router.get("/who")
+def who():
+    """Which Hermes home/profile this backend answers for, so the page knows where it runs."""
+    h = core.home()
+    return {"ok": True, "profile": h.name if h.parent.name == "profiles" else "default", "home": str(h)}
+
+
 @router.get("/scheduled")
 def scheduled():
     """Hermes routines (cron/jobs.json), read-only, in a small shape the Scheduled tab can show."""

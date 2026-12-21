@@ -72,8 +72,8 @@ let ctx = null
 
 /* ─── State ──────────────────────────────────────────────────────────────── */
 
-const $settings = atom({ ai: true, days: 7, notify: true, brief: false, briefAt: '08:00', follow: false, inbox: false, sort: 'priority', group: 'none', hidden: [], chips: [], folded: {} })
-const $view = atom('everything') // 'everything' | 'tasks'
+const $settings = atom({ ai: true, days: 7, notify: true, brief: false, briefProfile: '', briefAt: '08:00', follow: false, inbox: false, sort: 'priority', group: 'none', hidden: [], chips: [], folded: {} })
+const $view = atom('tasks') // 'everything' | 'tasks'
 const $selected = atom(null) // stored task id shown in the side panel
 const $mode = atom('overview') // 'overview' | 'chat'
 const $tab = atom('all')
@@ -515,13 +515,24 @@ async function syncRoutine() {
   syncing = (async () => {
     const settings = $settings.get()
     const on = settings.brief === true
-    const sig = on ? `${settings.briefAt}|${settings.inbox ? 1 : 0}|3` : 'off'
+    // The routine belongs to the Hermes profile that answers for DuoTask. The desktop page also loads in
+    // other agent profiles; there it must never create a routine, and it removes any stray copy it finds.
+    const who = await rest('/who').catch(() => null)
+    const owner = settings.briefProfile || ''
+    const mine = Boolean(who?.profile) && (!owner || owner === who.profile)
     const listed = unwrap(await host.request('cron.manage', { action: 'list', include_disabled: true }))
     const jobs = (listed?.jobs || []).filter((j) => j.name === JOB)
+    if (!mine) {
+      for (const job of jobs) await host.request('cron.manage', { action: 'remove', name: job.job_id }).catch(() => null)
+      ctx.storage.set('routine', '')
+      return
+    }
+    if (on && !owner) saveSettings({ briefProfile: who.profile })
+    const sig = on ? `${who.profile}|${settings.briefAt}|${settings.inbox ? 1 : 0}|4` : 'off'
     routineOk = true
     if (ctx.storage.get('routine', '') === sig && jobs.length === (on ? 1 : 0)) return
     for (const job of jobs) unwrap(await host.request('cron.manage', { action: 'remove', name: job.job_id }))
-    if (settings.brief === true) {
+    if (on) {
       // Only once the user has switched the morning brief on: opening the page never schedules a job by itself.
       const made = unwrap(await host.request('cron.manage', { action: 'add', name: JOB, schedule: cronAt(settings.briefAt), prompt: briefPrompt(true), deliver: 'inbox' }))
       if (made?.success === false || made?.error) throw new Error(made.error || 'Could not create the routine')
@@ -1318,8 +1329,8 @@ function Nav({ rows, counts }) {
     className: 'dt-col dt-nav',
     children: [
       jsxs('div', { className: 'dt-brand', children: [jsx('span', { className: 'dt-mark', children: icon('sparkle') }, 'm'), jsxs('span', { className: 'dt-brandname', children: ['DuoTask', jsx('small', { children: 'Do your task, together' }, 's')] }, 'n')] }),
-      item('everything', 'layers', 'Everything'),
       item('tasks', 'checklist', 'Tasks', counts.needs ? `${counts.needs} need you` : ''),
+      item('everything', 'layers', 'Everything'),
       jsx('div', { className: 'dt-navh', children: 'Sessions' }),
       sessions.length
         ? sessions.map((r) =>
