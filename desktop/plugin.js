@@ -139,8 +139,15 @@ const unwrap = (r) => (r && typeof r === 'object' && 'result' in r && !('ok' in 
 async function rest(path, opts) {
   const result = await ctx.rest(path, { timeoutMs: 15000, ...opts })
   if (!result || !result.ok) throw new Error(result?.error || 'DuoTask backend is not loaded yet.')
+  ;[...(result.tasks || []), result.task].forEach((t) => t?.id && owners.set(t.id, t.agent || HOME))
   return result
 }
+
+/* The list covers every Hermes agent. Chats DuoTask makes belong to the main one; a chat from another
+ * agent has to be resumed and opened in that agent. */
+const HOME = 'default'
+const owners = new Map()
+const agentOf = (id) => owners.get(id) || HOME
 
 async function readLive() {
   try {
@@ -398,10 +405,11 @@ async function plan(task) {
 /* ─── Sending ────────────────────────────────────────────────────────────── */
 
 async function send(id, text, hidden) {
-  const live = unwrap(await host.request('session.resume', { session_id: id, lazy: true, omit_messages: true, defer_history: true }))
+  const profile = agentOf(id)
+  const live = unwrap(await host.request('session.resume', { session_id: id, profile, lazy: true, omit_messages: true, defer_history: true }))
   const sid = live?.session_id || id
   put($alias, sid, id)
-  unwrap(await host.request('prompt.submit', { session_id: sid, text, ...(hidden ? { display_kind: 'hidden' } : {}) }))
+  unwrap(await host.request('prompt.submit', { session_id: sid, profile, text, ...(hidden ? { display_kind: 'hidden' } : {}) }))
   return sid
 }
 
@@ -422,9 +430,9 @@ async function reply(task, text, quiet) {
 async function addTask(text) {
   const body = text.trim()
   if (!body) return null
-  const created = unwrap(await host.request('session.create', {}))
+  const created = unwrap(await host.request('session.create', { profile: HOME }))
   put($alias, created.session_id, created.stored_session_id || created.session_id)
-  unwrap(await host.request('prompt.submit', { session_id: created.session_id, text: body }))
+  unwrap(await host.request('prompt.submit', { session_id: created.session_id, profile: HOME, text: body }))
   setTimeout(refresh, 2500)
   return created.stored_session_id || created.session_id
 }
@@ -463,7 +471,7 @@ async function toggleDone(task) {
   }
 }
 
-const openChat = (id) => host.openSession(id).catch((err) => host.notifyError?.(err, 'Could not open the chat.'))
+const openChat = (id) => host.openSession(id, { profile: agentOf(id) }).catch((err) => host.notifyError?.(err, 'Could not open the chat.'))
 const openTask = (id) => {
   $selected.set(id)
   $mode.set('overview')
@@ -600,13 +608,13 @@ async function ensureToday(data) {
   }
   if (opening) return opening
   opening = (async () => {
-    const created = unwrap(await host.request('session.create', { title: TITLE }))
+    const created = unwrap(await host.request('session.create', { title: TITLE, profile: HOME }))
     const id = created.stored_session_id || created.session_id
     put($alias, created.session_id, id)
     // Another window may have made the chat first; its chat wins and this one stays empty.
     const owner = (await rest('/day', { method: 'POST', body: { date: key, id } })).days?.[key] || id
     dayIds[key] = owner
-    if (owner === id) unwrap(await host.request('prompt.submit', { session_id: created.session_id, text: SETUP, display_kind: 'hidden' }))
+    if (owner === id) unwrap(await host.request('prompt.submit', { session_id: created.session_id, profile: HOME, text: SETUP, display_kind: 'hidden' }))
     return owner
   })()
   try {
@@ -1236,8 +1244,10 @@ function SourcePrompt() {
       jsxs('span', {
         className: 'dt-asktext dt-wrap',
         children: [
-          jsx('b', { children: `Show your ${next.label} sessions here?` }, 'b'),
-          ` ${next.recent} were active this week. Finished ones go to Ready for review, so only what still needs something stays at the top. Read-only (${next.where}): DuoTask never changes or continues them.`
+          jsx('b', { children: next.key === 'agents' ? 'Show your other agents’ chats here too?' : `Show your ${next.label} sessions here?` }, 'b'),
+          next.key === 'agents'
+            ? ` One list for everything: ${next.recent} of your other Hermes agents were active this week. DuoTask reads their chats (${next.where}); a reply goes to the agent that owns the chat.`
+            : ` ${next.recent} were active this week. Finished ones go to Ready for review, so only what still needs something stays at the top. Read-only (${next.where}): DuoTask never changes or continues them.`
         ]
       }, 't'),
       jsx('button', { type: 'button', className: 'dt-btn dt-primary', onClick: () => setSource(next.key, true), children: 'Show them' }, 'y'),
@@ -1253,7 +1263,7 @@ function AgentToggles() {
   return jsxs('div', {
     className: 'dt-setrow dt-setcol',
     children: [
-      jsx('span', { className: 'dt-setlabel', children: 'Sessions from other agents (read-only)' }, 'l'),
+      jsx('span', { className: 'dt-setlabel', children: 'Also list chats from' }, 'l'),
       ...list.map((src) => {
         const on = (found.on || []).includes(src.key)
         return jsxs('label', {
@@ -1634,7 +1644,7 @@ function Row({ row, selected, words }) {
       jsxs('div', {
         className: 'dt-sub',
         children: [
-          AGENTS[row.task.source] ? jsx('span', { className: 'dt-srctag', title: row.task.cwd || '', children: [AGENTS[row.task.source], row.task.project].filter(Boolean).join(' · ') }, 'a') : null,
+          agentName(row.task) ? jsx('span', { className: 'dt-srctag', title: row.task.cwd || '', children: [agentName(row.task), row.task.project].filter(Boolean).join(' · ') }, 'a') : null,
           jsx('span', { className: `dt-st dt-st-${row.status}`, children: row.status === 'waiting' && row.task.waiting_on ? `Waiting on ${row.task.waiting_on}` : LABEL[row.status] }, 's'),
           row.status === 'dropped' && row.task.drop_note ? ` · ${row.task.drop_note}` : row.line && row.status !== 'waiting' && row.status !== 'dropped' ? ` · ${row.line}` : ''
         ]
@@ -1694,7 +1704,8 @@ function AddTask() {
 const PRIORITY = ['needs_input', 'working', 'review', 'waiting', 'stopped', 'snoozed', 'dropped']
 const SECTION_LABEL = Object.fromEntries(SECTIONS)
 
-const AGENT_OF = (r) => AGENTS[r.task.source] || 'Hermes'
+const agentName = (t) => AGENTS[t.source] || (t.agent && t.agent !== HOME ? t.agent[0].toUpperCase() + t.agent.slice(1) : '')
+const AGENT_OF = (r) => agentName(r.task) || 'Hermes'
 
 /** The project a task belongs to: the agent's project, else its working folder's name. */
 function projectOf(r) {
@@ -1925,7 +1936,7 @@ function TaskList({ all, groups, data, byId, loading, error, backend, onStep }) 
       tab === 'all' ? jsx(AddTask, {}) : null,
       tab === 'all' ? jsx(SourcePrompt, {}) : null,
       backend === false
-        ? jsxs('div', { className: 'dt-note', children: ['Turn on the DuoTask plugin with ', jsx('code', { children: 'hermes plugins enable duotask' }), ' and restart the gateway.'] })
+        ? jsxs('div', { className: 'dt-note', children: ['DuoTask isn’t turned on for this agent. Run ', jsx('code', { children: 'hermes -p <agent> plugins install duotask --enable' }), ' (leave out -p for your main agent) and restart the gateway.'] })
         : null,
       jsx('div', { className: 'dt-scroll', children: body })
     ]

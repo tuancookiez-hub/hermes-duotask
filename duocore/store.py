@@ -53,7 +53,7 @@ class Store:
 
     @property
     def path(self) -> Path:
-        return self._path or tasks.home() / "plugin-data" / PLUGIN_ID / "state.json"
+        return self._path or tasks.base() / "plugin-data" / PLUGIN_ID / "state.json"
 
     def read(self) -> dict:
         try:

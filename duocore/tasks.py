@@ -32,8 +32,14 @@ def home() -> Path:
         return Path(env) if env else Path.home() / ".hermes"
 
 
+def base() -> Path:
+    """The main Hermes home. DuoTask keeps one list there, whichever agent (profile) is asking."""
+    h = home()
+    return h.parent.parent if h.parent.name == "profiles" else h
+
+
 def connect(path: Path | None = None) -> sqlite3.Connection:
-    db = path or home() / "state.db"
+    db = path or base() / "state.db"
     conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=5)
     conn.row_factory = sqlite3.Row
     return conn

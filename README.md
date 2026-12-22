@@ -51,6 +51,7 @@ has an **Undo**.
   that task's own chat. **Open chat** jumps to the chat in Hermes.
 - **Sessions** in the left column (files live in Hermes's own Library).
 - **Set aside (dropped):** when a scan reads a task's chat and sees you've moved on (abandoned, replaced, or you said you wouldn't do it), it moves the task to **Dropped** with a one-line why. Dropped tasks are not ranked and leave the open list; the tick or **Move back to my tasks** reopens one. A scan never marks a task done.
+- **One list across your Hermes agents (optional, off by default):** turn on *Other Hermes agents* and chats from every agent (profile) join the same list, tagged with the agent's name. DuoTask reads their `state.db` read-only; replying or opening a task goes to the agent that owns it. To use DuoTask while another agent is selected, install it there too (`hermes -p <agent> plugins install duotask --enable`); all of them share one list, kept in your main Hermes home.
 - **Other agents (optional, off by default):** if DuoTask finds Claude Code or Codex sessions on your
   computer, it asks once whether to show them in Tasks, tagged with the agent and project. They are
   read-only: the panel offers a **Copy resume command** button instead of a reply box. Turn each one on

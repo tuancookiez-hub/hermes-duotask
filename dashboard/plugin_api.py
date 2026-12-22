@@ -35,6 +35,7 @@ def _fresh(name):
 core = _fresh("tasks")
 store_module = _fresh("store")
 _fresh("claude_code")
+_fresh("agents")
 _fresh("codex")
 sources = _fresh("sources")
 tools = _fresh("tools")
@@ -75,7 +76,8 @@ def tasks(days: float = 7, limit: int = 80):
         found = core.list_tasks(conn, days=days, limit=limit)
         if sources.enabled(state):
             found = sorted(found + sources.list_tasks(state, days, limit), key=lambda t: -t["updated_at"])
-        return {"tasks": store_module.merge(found, state),
+        rows = store_module.merge(found, state)
+        return {"tasks": rows,
                 "days": state["days"], "everything": state.get("everything"),
                 "proposals": [p for p in state["proposals"] if p["state"] == "pending"]}
 
@@ -106,7 +108,7 @@ def set_source(body: dict):
 @router.get("/task")
 def task(id: str):
     def work(conn):
-        found = sources.task(id) if sources.owner(id) else core.task(conn, id)
+        found = sources.task(id) if sources.owner(id) else core.task(conn, id) or sources.elsewhere(store.read(), id)
         if not found:
             return {"task": None, "missing": True}
         merged = store_module.merge([found], store.read())
@@ -164,7 +166,7 @@ def scheduled():
     """Hermes routines (cron/jobs.json), read-only, in a small shape the Scheduled tab can show."""
 
     def work(_):
-        path = core.home() / "cron" / "jobs.json"
+        path = core.base() / "cron" / "jobs.json"
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):

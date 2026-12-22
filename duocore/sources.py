@@ -10,9 +10,10 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from . import claude_code, codex
+from . import agents, claude_code, codex
 
 SOURCES: dict[str, dict[str, Any]] = {
+    "agents": {"label": "Other Hermes agents", "module": agents, "where": "~/.hermes/profiles"},
     "claude-code": {"label": "Claude Code", "module": claude_code, "where": "~/.claude/projects"},
     "codex": {"label": "Codex", "module": codex, "where": "~/.codex/sessions"},
 }
@@ -54,3 +55,8 @@ def owner(task_id: str):
 def task(task_id: str) -> dict | None:
     mod = owner(task_id)
     return mod.task(task_id) if mod else None
+
+
+def elsewhere(state: dict, task_id: str) -> dict | None:
+    """A chat that lives in another Hermes agent, when the user has turned those on."""
+    return agents.task(task_id) if "agents" in enabled(state) else None

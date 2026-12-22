@@ -86,6 +86,7 @@ def duotask_list(args: dict, **_: Any) -> str:
                 "title": (r["edit"] or {}).get("title") or (r["plan"] or {}).get("title") or r["title"] or _first(r["first_ask"], 80),
                 "status": LABEL[r["status"]],
                 "from": {"claude-code": "Claude Code", "codex": "Codex"}.get(r.get("source") or "", "Hermes"),
+                "agent": r.get("agent"),
                 "project": r.get("project") or None,
                 "waiting_on": r["waiting_on"] or None,
                 "goal": (r["plan"] or {}).get("goal") or None,
@@ -113,11 +114,7 @@ def duotask_read(args: dict, **_: Any) -> str:
     if not sid:
         return json.dumps({"ok": False, "error": "Give the task id from duotask_list."})
     try:
-        if sources.owner(sid):
-            found = sources.task(sid)
-        else:
-            with closing(tasks.connect()) as conn:
-                found = tasks.task(conn, sid)
+        found = _known(sid)
     except Exception as exc:  # noqa: BLE001 - a tool reports failure to the model instead of raising
         return _fail(exc)
     if not found:
@@ -147,11 +144,7 @@ def duotask_mark_done(args: dict, **_: Any) -> str:
     if not sid:
         return json.dumps({"ok": False, "error": "Give the task id from duotask_list."})
     try:
-        if sources.owner(sid):
-            found = sources.task(sid)
-        else:
-            with closing(tasks.connect()) as conn:
-                found = tasks.task(conn, sid)
+        found = _known(sid)
     except Exception as exc:  # noqa: BLE001 - a tool reports failure to the model instead of raising
         return _fail(exc)
     if not found:
@@ -165,7 +158,8 @@ def _known(sid: str) -> dict | None:
     if sources.owner(sid):
         return sources.task(sid)
     with closing(tasks.connect()) as conn:
-        return tasks.task(conn, sid)
+        found = tasks.task(conn, sid)
+    return found or sources.elsewhere(store.read(), sid)
 
 
 def duotask_update(args: dict, **_: Any) -> str:

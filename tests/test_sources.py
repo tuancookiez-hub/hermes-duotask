@@ -1,9 +1,12 @@
 
 import json
+import sqlite3
+import time
 
 import pytest
 
 from duocore import claude_code, codex, sources
+from duocore import tasks as core
 from duocore.store import Store
 
 
@@ -14,6 +17,7 @@ def _write(path, rows):
 
 @pytest.fixture
 def agents(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     claude_code._cache.clear()
@@ -58,3 +62,29 @@ def test_asking_once_and_turning_off(tmp_path):
     assert state["asked"] == ["claude-code"] and state["sources"] == []
     store.set_source("codex", True)
     assert store.read()["sources"] == ["codex"]
+
+
+def test_one_list_across_hermes_agents(tmp_path, monkeypatch):
+    now = time.time()
+    profile = tmp_path / "profiles" / "health"
+    profile.mkdir(parents=True)
+    conn = sqlite3.connect(profile / "state.db")
+    conn.executescript(
+        """create table sessions (id text primary key, source text, title text, started_at real, ended_at real,
+             end_reason text, last_activity_at real, last_activity_description text, message_count int, cwd text,
+             model text, profile_name text, hidden int default 0, archived int default 0);
+           create table messages (id integer primary key autoincrement, session_id text, role text, content text,
+             tool_name text, display_kind text, finish_reason text, timestamp real, active int default 1);"""
+    )
+    conn.execute("insert into sessions (id, source, title, started_at, last_activity_at, message_count) values ('h1','local','Dose log',?,?,2)", (now, now))
+    conn.execute("insert into messages (session_id, role, content, finish_reason, timestamp) values ('h1','assistant','Logged.','stop',?)", (now,))
+    conn.commit()
+    conn.close()
+    # Asking from inside that agent, DuoTask still keeps its one list in the main home.
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    assert core.base() == tmp_path
+    assert Store().path == tmp_path / "plugin-data" / "duotask" / "state.json"
+    assert sources.list_tasks({"sources": []}, 7, 80) == [] and sources.elsewhere({"sources": []}, "h1") is None
+    on = {"sources": ["agents"]}
+    assert [(t["id"], t["agent"]) for t in sources.list_tasks(on, 7, 80)] == [("h1", "health")]
+    assert sources.elsewhere(on, "h1")["agent"] == "health"
