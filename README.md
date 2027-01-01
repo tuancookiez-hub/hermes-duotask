@@ -1,5 +1,10 @@
 # DuoTask
 
+[![License: MIT](https://img.shields.io/github/license/tuancookiez-hub/hermes-duotask)](LICENSE)
+[![Python](https://img.shields.io/github/languages/top/tuancookiez-hub/hermes-duotask)](https://github.com/tuancookiez-hub/hermes-duotask/search?l=python)
+[![Hermes plugin](https://img.shields.io/badge/Hermes%20Desktop-plugin-7C3AED)](https://github.com/tuancookiez-hub/hermes-duotask#install)
+[![Last commit](https://img.shields.io/github/last-commit/tuancookiez-hub/hermes-duotask/main)](https://github.com/tuancookiez-hub/hermes-duotask/commits/main)
+
 **Do your task, together.** A task companion for Hermes Desktop: every chat becomes a task, a morning brief and **Scan now** tell you what to do next, and one view shows what needs you.
 
 *Duo* because it works with you; *Du* as in do your task.
